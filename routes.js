@@ -103,6 +103,57 @@ function optionalInteger(value, field) {
 }
 
 /**
+ * Read one credential reference's stored value without exposing it.
+ *
+ * @param {object} provider DSH credential provider.
+ * @param {string} ref credential reference.
+ * @returns {Promise<string|undefined>} stored value, or undefined when absent.
+ */
+async function resolveRefValue(provider, ref) {
+  const resolved = await provider.resolve(ref);
+  const value = resolved === undefined || resolved === null ? '' : String(resolved.value ?? '');
+  return value === '' ? undefined : value;
+}
+
+/**
+ * Store one secret, replacing the provider's message with ours.
+ *
+ * A provider error can quote the value it was handed, so it is never forwarded
+ * to the caller or the log.
+ *
+ * @param {object} provider DSH credential provider.
+ * @param {string} ref credential reference.
+ * @param {string} value secret.
+ * @param {string} [label] user-facing secret label.
+ * @returns {Promise<void>} resolves after the write.
+ */
+async function writeCredential(provider, ref, value, label = 'SSH 凭据') {
+  try {
+    await provider.set(ref, value);
+  } catch {
+    throw new AssistantError(ERROR_CODES.internal, `DSH 凭据写入失败，${label}未保存。`);
+  }
+}
+
+/**
+ * Put a credential reference back the way it was.
+ *
+ * @param {object} provider DSH credential provider.
+ * @param {string} ref credential reference.
+ * @param {string|undefined} previous value before this call, or undefined when absent.
+ * @param {string} [label] user-facing secret label.
+ * @returns {Promise<void>} resolves after the restore.
+ */
+async function restoreCredential(provider, ref, previous, label = 'SSH 凭据') {
+  try {
+    if (typeof previous === 'string' && previous !== '') await provider.set(ref, previous);
+    else await provider.unset(ref);
+  } catch {
+    throw new AssistantError(ERROR_CODES.internal, `DSH 凭据回滚失败，原有${label}可能已被覆盖，请重新保存该连接的${label}。`);
+  }
+}
+
+/**
  * Build the action table.
  *
  * @param {object} service analysis service facade.
@@ -114,6 +165,9 @@ function createActions(service, ctx) {
   // provided yet, and a captured `undefined` would make every password lookup
   // fail with "宿主凭据服务不可用" even though the service is live.
   const credentials = () => ctx.get('credentials');
+  const refsOf = (source) => ['passwordRef', 'sshPasswordRef', 'sshPrivateKeyPassphraseRef', 'tlsKeyPassphraseRef']
+    .map((key) => source?.[key])
+    .filter((ref) => typeof ref === 'string' && ref !== '');
   return {
     /** Workbench bootstrap: projects, sources, rules, runs, templates. */
     async overview(body) {
@@ -173,16 +227,15 @@ function createActions(service, ctx) {
       const sourceId = requireString(body.sourceId, 'sourceId', 100);
       const previous = await service.projects.requireSource(projectId, sourceId);
       const updated = await service.projects.updateSource(projectId, sourceId, body.patch ?? {});
-      // Replacing the plugin-owned credential reference must release the old
+      // Replacing any plugin-owned credential reference must release the old
       // secret once no source uses the reference any more.
-      const oldRef = previous.passwordRef;
-      const newRef = updated.passwordRef;
-      if (typeof oldRef === 'string' && oldRef !== newRef && oldRef.startsWith('ai_database_assistant_') && isCredentialRef(oldRef)) {
-        const inUse = await service.projects.credentialRefsInUse();
-        const credentialService = credentials();
-        if (!inUse.has(oldRef) && credentialService !== undefined && typeof credentialService.unset === 'function') {
-          await credentialService.unset(oldRef).catch(() => {});
-        }
+      const inUse = await service.projects.credentialRefsInUse();
+      const credentialService = credentials();
+      for (const oldRef of refsOf(previous)) {
+        if (refsOf(updated).includes(oldRef)) continue;
+        if (!oldRef.startsWith('ai_database_assistant_') || !isCredentialRef(oldRef)) continue;
+        if (inUse.has(oldRef) || credentialService === undefined || typeof credentialService.unset !== 'function') continue;
+        await credentialService.unset(oldRef).catch(() => {});
       }
       return updated;
     },
@@ -201,16 +254,16 @@ function createActions(service, ctx) {
       const projectId = requireString(body.projectId, 'projectId', 100);
       const sourceId = requireString(body.sourceId, 'sourceId', 100);
       const source = await service.projects.requireSource(projectId, sourceId);
-      const ref = source.passwordRef;
+      const refs = refsOf(source);
       const deleted = await service.projects.deleteSource(projectId, sourceId);
       // A copied source shares the reference; only drop the secret when no
       // remaining source (in any project) still points at the reference.
-      if (typeof ref === 'string' && ref.startsWith('ai_database_assistant_') && isCredentialRef(ref)) {
-        const inUse = await service.projects.credentialRefsInUse();
-        const credentialService = credentials();
-        if (!inUse.has(ref) && credentialService !== undefined && typeof credentialService.unset === 'function') {
-          await credentialService.unset(ref).catch(() => {});
-        }
+      const inUse = await service.projects.credentialRefsInUse();
+      const credentialService = credentials();
+      for (const ref of refs) {
+        if (!ref.startsWith('ai_database_assistant_') || !isCredentialRef(ref)) continue;
+        if (inUse.has(ref) || credentialService === undefined || typeof credentialService.unset !== 'function') continue;
+        await credentialService.unset(ref).catch(() => {});
       }
       return deleted;
     },
@@ -218,6 +271,44 @@ function createActions(service, ctx) {
       return service.projects.testSource(requireString(body.projectId, 'projectId', 100), requireString(body.sourceId, 'sourceId', 100), {
         credentials: credentials(),
         password: optionalString(body.password, 'password', 1000),
+      });
+    },
+    /**
+     * Test the current (possibly unsaved) connection form.
+     *
+     * Nothing is written: no source record, no credential, no catalog and no
+     * previous status. The optional sourceId lets an edit reuse the saved
+     * password/SSH credentials without overwriting them.
+     */
+    async 'source.test-draft'(body) {
+      const projectId = requireString(body.projectId, 'projectId', 100);
+      if (body.source === null || typeof body.source !== 'object' || Array.isArray(body.source)) {
+        throw new AssistantError('invalid-input', '缺少参数：source（连接配置对象）');
+      }
+      return service.projects.testDraftSource(projectId, {
+        sourceId: optionalString(body.sourceId, 'sourceId', 100),
+        source: body.source,
+      }, {
+        credentials: credentials(),
+        password: optionalString(body.password, 'password', 1000),
+        sshPassword: optionalString(body.sshPassword, 'sshPassword', 2000),
+        sshPrivateKeyPassphrase: optionalString(body.sshPrivateKeyPassphrase, 'sshPrivateKeyPassphrase', 2000),
+        tlsKeyPassphrase: optionalString(body.tlsKeyPassphrase, 'tlsKeyPassphrase', 2000),
+      });
+    },
+    /** Probe a draft SSH host key without saving the connection. */
+    async 'source.ssh-host-key-draft'(body) {
+      const projectId = requireString(body.projectId, 'projectId', 100);
+      if (body.source === null || typeof body.source !== 'object' || Array.isArray(body.source)) {
+        throw new AssistantError('invalid-input', '缺少参数：source（连接配置对象）');
+      }
+      return service.projects.probeDraftSshHostKey(projectId, {
+        sourceId: optionalString(body.sourceId, 'sourceId', 100),
+        source: body.source,
+      }, {
+        credentials: credentials(),
+        sshPassword: optionalString(body.sshPassword, 'sshPassword', 2000),
+        sshPrivateKeyPassphrase: optionalString(body.sshPrivateKeyPassphrase, 'sshPrivateKeyPassphrase', 2000),
       });
     },
     async 'source.password'(body) {
@@ -231,9 +322,105 @@ function createActions(service, ctx) {
       }
       const ref = credentialRefForSource(source.id);
       if (!isCredentialRef(ref)) throw new AssistantError(ERROR_CODES.internal, '生成的凭据引用不符合 DSH 命名规则。');
-      await credentialService.set(ref, password);
-      const saved = await service.projects.updateSource(projectId, sourceId, {passwordRef: ref});
-      return {saved: true, passwordRef: saved.passwordRef ?? ref};
+      // The credential is written before the source can be validated: a failed
+      // reference update must restore the previous password (or remove a
+      // first-time write) instead of leaving an orphan secret the user believes
+      // was not saved. Same compensated pattern as source.ssh-secret.
+      const previous = typeof credentialService.resolve === 'function'
+        ? await resolveRefValue(credentialService, ref)
+        : undefined;
+      await writeCredential(credentialService, ref, password, '数据库密码');
+      try {
+        const saved = await service.projects.updateSource(projectId, sourceId, {passwordRef: ref});
+        return {saved: true, passwordRef: saved.passwordRef ?? ref};
+      } catch (error) {
+        await restoreCredential(credentialService, ref, previous, '数据库密码');
+        throw error;
+      }
+    },
+    async 'source.tls-secret'(body) {
+      const projectId = requireString(body.projectId, 'projectId', 100);
+      const sourceId = requireString(body.sourceId, 'sourceId', 100);
+      const value = requireString(body.value, 'value', 2000);
+      const source = await service.projects.requireSource(projectId, sourceId);
+      if (source.dialect !== 'mysql' && source.dialect !== 'postgres') {
+        throw new AssistantError('invalid-input', 'TLS 客户端私钥口令只适用于 MySQL/PostgreSQL 内置驱动。');
+      }
+      const credentialService = credentials();
+      if (credentialService === undefined || credentialService === null || typeof credentialService.set !== 'function') {
+        throw new AssistantError(ERROR_CODES.internal, 'DSH 凭据服务不可用，无法保存私钥口令。');
+      }
+      const ref = `${credentialRefForSource(source.id)}_tls_key`;
+      if (!isCredentialRef(ref)) throw new AssistantError(ERROR_CODES.internal, '生成的凭据引用不符合 DSH 命名规则。');
+      // Compensated write, mirroring source.ssh-secret: an update failure must
+      // not leave an orphan passphrase behind.
+      const previous = typeof credentialService.resolve === 'function'
+        ? await resolveRefValue(credentialService, ref)
+        : undefined;
+      await writeCredential(credentialService, ref, value, 'TLS 私钥口令');
+      try {
+        const saved = await service.projects.updateSource(projectId, sourceId, {tlsKeyPassphraseRef: ref});
+        return {saved: true, tlsKeyPassphraseRef: saved.tlsKeyPassphraseRef ?? ref};
+      } catch (error) {
+        await restoreCredential(credentialService, ref, previous, 'TLS 私钥口令');
+        throw error;
+      }
+    },
+    async 'source.ssh-secret'(body) {
+      const projectId = requireString(body.projectId, 'projectId', 100);
+      const sourceId = requireString(body.sourceId, 'sourceId', 100);
+      const kind = requireString(body.kind, 'kind', 20);
+      if (kind !== 'password' && kind !== 'passphrase') {
+        throw new AssistantError('invalid-input', 'SSH 凭据类型只能是 password 或 passphrase。');
+      }
+      const value = requireString(body.value, 'value', 2000);
+      const source = await service.projects.requireSource(projectId, sourceId);
+      if (source.dialect === 'sqlite') throw new AssistantError('invalid-input', 'SQLite 数据源不支持 SSH 隧道。');
+      const credentialService = credentials();
+      if (credentialService === undefined || credentialService === null || typeof credentialService.set !== 'function') {
+        throw new AssistantError(ERROR_CODES.internal, 'DSH 凭据服务不可用，无法保存 SSH 凭据。');
+      }
+      const suffix = kind === 'password' ? '_ssh' : '_ssh_key';
+      const ref = `${credentialRefForSource(source.id)}${suffix}`;
+      if (!isCredentialRef(ref)) throw new AssistantError(ERROR_CODES.internal, '生成的 SSH 凭据引用不符合 DSH 命名规则。');
+      // The reference is written before the field can be validated, so a failed
+      // update must restore the previous value instead of leaving a password
+      // the user believes was not saved.
+      const previous = typeof credentialService.resolve === 'function'
+        ? await resolveRefValue(credentialService, ref)
+        : undefined;
+      await writeCredential(credentialService, ref, value);
+      const field = kind === 'password' ? 'sshPasswordRef' : 'sshPrivateKeyPassphraseRef';
+      try {
+        const saved = await service.projects.updateSource(projectId, sourceId, {[field]: ref});
+        return {saved: true, ref: saved[field] ?? ref};
+      } catch (error) {
+        await restoreCredential(credentialService, ref, previous);
+        throw error;
+      }
+    },
+    async 'source.save-ssh'(body) {
+      // One compensated transaction for an SSH connection: the source and the
+      // typed secrets are written together, and a failure rolls both back.
+      const projectId = requireString(body.projectId, 'projectId', 100);
+      const sourceId = optionalString(body.sourceId, 'sourceId', 100);
+      if (body.patch === null || typeof body.patch !== 'object' || Array.isArray(body.patch)) {
+        throw new AssistantError('invalid-input', '缺少参数：patch（连接配置对象）');
+      }
+      const saved = await service.projects.saveSshSource(projectId, {
+        sourceId,
+        patch: body.patch,
+        sshPassword: optionalString(body.sshPassword, 'sshPassword', 2000),
+        sshPrivateKeyPassphrase: optionalString(body.sshPrivateKeyPassphrase, 'sshPrivateKeyPassphrase', 2000),
+      }, {credentials: credentials()});
+      return saved;
+    },
+    async 'source.ssh-host-key'(body) {
+      return service.projects.probeSourceSshHostKey(
+        requireString(body.projectId, 'projectId', 100),
+        requireString(body.sourceId, 'sourceId', 100),
+        {credentials: credentials()},
+      );
     },
     async 'source.import'(body) {
       return service.projects.importFileSource(requireString(body.projectId, 'projectId', 100), {
@@ -500,7 +687,7 @@ function createActions(service, ctx) {
 export const ACTIVE_ACTIONS = Object.freeze(new Set([
   'overview',
   'project.create', 'project.update', 'project.delete', 'project.bind', 'project.unbind',
-  'source.list', 'source.create', 'source.update', 'source.delete', 'source.test', 'source.password', 'source.inspect', 'source.describe', 'source.copy-candidates', 'source.copy',
+  'source.list', 'source.create', 'source.update', 'source.delete', 'source.test', 'source.test-draft', 'source.ssh-host-key-draft', 'source.password', 'source.tls-secret', 'source.ssh-secret', 'source.save-ssh', 'source.inspect', 'source.describe', 'source.copy-candidates', 'source.copy',
   'assistant.query', 'assistant.results', 'assistant.result', 'assistant.export', 'assistant.set-output', 'assistant.clear-results', 'assistant.harden-results',
 ]));
 

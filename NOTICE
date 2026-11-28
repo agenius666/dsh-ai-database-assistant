@@ -17,16 +17,34 @@ repository does not vendor its source tree. This acknowledgement is provided
 as attribution for architectural inspiration. It does not imply that the
 upstream source code is bundled with this project.
 
-Third-party runtime dependency
-------------------------------
-SQL Server result reading uses the following package, installed from npm as a
-direct runtime dependency. The package is not vendored into this repository.
-The plugin applies a runtime compatibility patch to one private module of this
-package; it does not copy or redistribute the package source.
+Third-party runtime dependencies
+--------------------------------
+The following packages are installed from npm as direct runtime dependencies.
+They are not vendored into this repository. The plugin applies a runtime
+compatibility patch to one private module of tedious; that patch does not copy
+or redistribute the package source.
+
+  mysql2 3.24.6
+  MIT License
+  Copyright (c) 2016 Andrey Sidorov (sidorares@yandex.ru) and contributors
+
+  pg 8.23.1
+  MIT License
+  Copyright (c) 2010 - 2021 Brian Carlson
+
+  oracledb 26.0.0
+  Apache License 2.0 OR Universal Permissive License (UPL) 1.0
+  Copyright (c) 2015, 2026, Oracle and/or its affiliates.
+  This package is dual-licensed; either license may be chosen. Its
+  LICENSE.txt and NOTICE.txt contain the full terms and Oracle attribution.
+
+  ssh2 1.17.0
+  MIT License
+  Copyright Brian White. All rights reserved.
 
   tedious 20.3.9
   MIT License
-  Copyright (c) Microsoft Corporation and contributors
+  Copyright (c) 2010-2026 Mike D Pilsbury
 
 MIT License
 
@@ -50,10 +68,21 @@ SOFTWARE.
 
 Transitive dependencies
 -----------------------
-npm install also resolves additional packages required by tedious. The
-current dependency tree contains 69 unique transitive packages (excluding
-tedious). Their license identifiers include MIT, BSD-3-Clause,
-ISC, Apache-2.0, and 0BSD.
+npm install resolves the full dependency tree. Counting every package entry in
+package-lock.json (lockfileVersion 3) besides the root project, which is
+equivalent to `npm ls --all --parseable` excluding the root line, gives 100
+packages: the five direct runtime dependencies above plus 95 unique transitive
+packages (all package names are unique; no duplicate versions). Counting every
+package except the direct tedious driver gives 99 entries.
+
+Among the 95 transitive packages, package metadata declares MIT (81),
+BSD-3-Clause (4), ISC (4), Apache-2.0 (2), 0BSD (1), and Unlicense (1).
+`buildcheck` and `cpu-features` declare no license field in package-lock.json
+but ship an MIT LICENSE file. Separately, `ssh2`, one of the five direct
+dependencies above, declares MIT through its `licenses` array rather than a
+`license` field. Four lockfile entries are optional platform-specific packages
+(`buildcheck`, `cpu-features`, `nan`, `pg-cloudflare`); npm installs them when
+applicable.
 
 Third-party runtime dependencies are installed through npm and are governed
 by their respective licenses. License information is provided through package

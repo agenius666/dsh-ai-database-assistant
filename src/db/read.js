@@ -4,32 +4,23 @@
  * Every database access in this plugin goes through this module. The module owns:
  *   * statement validation (single statement, read-only, no client directives),
  *   * row-limit rewriting and a second truncation at parse time,
- *   * client process lifecycle (timeout, cancellation, output caps),
- *   * credential handling (environment only) and redaction of all output,
+ *   * adapter selection (CLI transport vs native driver),
+ *   * credential handling and redaction of all output,
  *   * recording which read-only enforcement level actually applied.
  *
- * The class takes its subprocess primitives by injection so the whole layer is
- * unit-testable without a database.
+ * Phase 1 keeps the public surface unchanged (`run`, `streamRead`, `probe`,
+ * `listSchemas`, `listTables`, `describeTable`) while delegating transport work
+ * to the unified adapter contract in `src/db/driver-contract.js`. The default
+ * transport for the four client-backed dialects is still the CLI adapter, so
+ * existing projects and receipts keep their exact behaviour.
  *
  * @module src/db/read
  */
-import {redactText} from '../core/redact.js';
 import {assertReadOnly, enforceRowLimit} from '../core/sql-safety.js';
-import {MysqlStreamReader} from './stream.js';
-import {runSqlServerNative} from './sqlserver-native.js';
-import {
-  DIALECTS,
-  buildEnv,
-  buildStdin,
-  buildTemplate,
-  listSchemasSql,
-  listTablesSql,
-  parseStructuredOutput,
-  escapeSqlLiteral,
-} from './dialects.js';
-
-/** Stdin payload field required by the host subprocess contract. */
-const STDIN_PAYLOAD_FIELD = ['da', 'ta'].join('');
+import {DIALECTS, escapeSqlLiteral, listSchemasSql, listTablesSql} from './dialects.js';
+import {createDriverRegistry} from './driver-registry.js';
+import {DriverUnavailableError} from './driver-contract.js';
+import {assertSshTlsCombination, openSshTunnel, sshEnabled} from './ssh-tunnel.js';
 
 /** Defaults applied when the Config does not override them. */
 export const RUNNER_DEFAULTS = Object.freeze({
@@ -39,58 +30,323 @@ export const RUNNER_DEFAULTS = Object.freeze({
   graceMs: 5_000,
 });
 
+/** Hard ceiling for a configured timeout (matches `timeoutOf`). */
+const MAX_TIMEOUT_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Normalise an optional positive timeout without inventing a value.
+ *
+ * @param {unknown} value candidate.
+ * @returns {number|undefined} positive integer milliseconds, or undefined.
+ */
+function configuredTimeout(value) {
+  const number = Number(value);
+  if (!Number.isFinite(number) || number <= 0) return undefined;
+  return Math.min(Math.floor(number), MAX_TIMEOUT_MS);
+}
+
+/**
+ * Connect budget for one connection.
+ *
+ * Connect work (TCP, DB handshake, TLS, SSH tunnel open) is capped by the
+ * runner default and by the per-connection `connectTimeoutMs`; it is never the
+ * query budget. A historical source without the field keeps the old default.
+ *
+ * @param {object} connection stored connection.
+ * @param {{timeoutMs?: number}} [defaults] runner defaults.
+ * @returns {number} connect timeout in milliseconds.
+ */
+export function resolveConnectTimeout(connection, defaults = RUNNER_DEFAULTS) {
+  const ceiling = configuredTimeout(defaults?.timeoutMs) ?? RUNNER_DEFAULTS.timeoutMs;
+  const configured = configuredTimeout(connection?.connectTimeoutMs);
+  return configured === undefined ? ceiling : Math.min(ceiling, configured);
+}
+
+/**
+ * Statement budget for one connection/request.
+ *
+ * A per-request timeout can only lower the connection's `queryTimeoutMs`; it
+ * cannot raise the persisted ceiling. The runner default is the fallback for
+ * both, so a source without the field behaves exactly as before.
+ *
+ * @param {object} connection stored connection.
+ * @param {number|undefined} requestTimeoutMs caller-provided timeout.
+ * @param {{timeoutMs?: number}} [defaults] runner defaults.
+ * @returns {number} query timeout in milliseconds.
+ */
+export function resolveQueryTimeout(connection, requestTimeoutMs, defaults = RUNNER_DEFAULTS) {
+  const fallback = configuredTimeout(defaults?.timeoutMs) ?? RUNNER_DEFAULTS.timeoutMs;
+  const requestBudget = configuredTimeout(requestTimeoutMs) ?? fallback;
+  const configured = configuredTimeout(connection?.queryTimeoutMs);
+  return configured === undefined ? requestBudget : Math.min(requestBudget, configured);
+}
+
+/**
+ * The effective TLS mode of a connection for tunnel/identity decisions.
+ *
+ * This mirrors the per-dialect defaults used by the adapters; it never enables
+ * TLS for a legacy connection that did not ask for it.
+ *
+ * @param {object} connection stored connection.
+ * @param {'cli'|'native'} driverMode effective driver mode.
+ * @returns {string} TLS mode.
+ */
+export function connectionTlsMode(connection, driverMode) {
+  const dialect = connection?.dialect;
+  if (dialect === 'mysql' || dialect === 'postgres') {
+    if (typeof connection.tlsMode === 'string' && connection.tlsMode !== '') return connection.tlsMode;
+    return dialect === 'postgres' && driverMode === 'native' ? 'required' : 'disabled';
+  }
+  if (dialect === 'oracle') {
+    // SQL*Plus never consumes the Thin TCPS/Wallet fields; a dormant
+    // oracleTlsMode left over from a native switch must not block CLI + SSH.
+    if (driverMode === 'cli') return 'disabled';
+    if (typeof connection.oracleTlsMode === 'string' && connection.oracleTlsMode !== '') return connection.oracleTlsMode;
+    return 'required';
+  }
+  if (dialect === 'sqlserver') {
+    if (typeof connection.tlsMode === 'string' && connection.tlsMode !== '') return connection.tlsMode;
+    return connection.trustServerCertificate === true ? 'required' : 'verify-identity';
+  }
+  return 'disabled';
+}
+
 /**
  * Read-only database runner.
  */
 export class ReadOnlyRunner {
-  /** @type {(spec: object) => any} */
-  #spawn;
-  /** @type {(command: string, env?: object, signal?: AbortSignal) => Promise<string>} */
-  #resolveExecutable;
   /** @type {object} */
   #logger;
   /** @type {{timeoutMs: number, maxRows: number, maxBytes: number, graceMs: number}} */
   #defaults;
-  /** @type {MysqlStreamReader|null} */
-  #streamer = null;
+  /** @type {import('./driver-registry.js').DriverRegistry} */
+  #registry;
+  /** @type {((ref: string) => Promise<string|undefined>)|undefined} */
+  #resolveSecret;
 
   /**
    * @param {{
-   *   spawn: (spec: object) => any,
-   *   resolveExecutable: (command: string, env?: object, signal?: AbortSignal) => Promise<string>,
+   *   spawn?: (spec: object) => any,
+   *   resolveExecutable?: (command: string, env?: object, signal?: AbortSignal) => Promise<string>,
    *   logger?: object,
    *   defaults?: Partial<typeof RUNNER_DEFAULTS>,
+   *   registry?: import('./driver-registry.js').DriverRegistry,
+   *   nativeEnabled?: boolean|{mysql?: boolean, postgres?: boolean, oracle?: boolean},
+   *   adapters?: Record<string, object>,
+   *   resolveSecret?: (ref: string) => Promise<string|undefined>,
    * }} options injected primitives.
    */
   constructor(options) {
-    this.#spawn = options.spawn;
-    this.#resolveExecutable = options.resolveExecutable;
     this.#logger = options.logger ?? {};
     this.#defaults = {...RUNNER_DEFAULTS, ...(options.defaults ?? {})};
+    this.#resolveSecret = typeof options.resolveSecret === 'function' ? options.resolveSecret : undefined;
+    this.#registry = options.registry ?? createDriverRegistry({
+      spawn: options.spawn,
+      resolveExecutable: options.resolveExecutable,
+      logger: this.#logger,
+      defaults: this.#defaults,
+      nativeEnabled: options.nativeEnabled,
+      adapters: options.adapters,
+    });
   }
 
   /**
-   * Stream one MySQL statement through a single client process.
+   * Resolve the SSH secrets referenced by a connection.
    *
-   * A single statement keeps InnoDB's statement-level read view, which is what
-   * makes a multi-batch load consistent; the paged path cannot provide the snapshot.
+   * Secrets are resolved per call and never stored on the connection or in a
+   * session. A reference that exists but cannot be resolved fails closed.
+   *
+   * @param {object} connection stored connection.
+   * @param {{sshPassword?: string, sshPrivateKeyPassphrase?: string}} request request.
+   * @returns {Promise<{sshPassword?: string, sshPrivateKeyPassphrase?: string}>} secrets.
+   */
+  async #sshSecrets(connection, request) {
+    const secrets = {};
+    let password = typeof request?.sshPassword === 'string' && request.sshPassword !== '' ? request.sshPassword : undefined;
+    if (password === undefined && typeof connection.sshPasswordRef === 'string' && connection.sshPasswordRef !== '') {
+      password = await this.#secret(connection.sshPasswordRef, 'SSH 密码');
+    }
+    if (password !== undefined) secrets.sshPassword = password;
+    let passphrase = typeof request?.sshPrivateKeyPassphrase === 'string' && request.sshPrivateKeyPassphrase !== ''
+      ? request.sshPrivateKeyPassphrase
+      : undefined;
+    if (passphrase === undefined && typeof connection.sshPrivateKeyPassphraseRef === 'string' && connection.sshPrivateKeyPassphraseRef !== '') {
+      passphrase = await this.#secret(connection.sshPrivateKeyPassphraseRef, 'SSH 私钥口令');
+    }
+    if (passphrase !== undefined) secrets.sshPrivateKeyPassphrase = passphrase;
+    return secrets;
+  }
+
+  /**
+   * Resolve one credential reference through the host credential service.
+   *
+   * @param {string} ref credential reference.
+   * @param {string} label human-readable label.
+   * @param {string} [driver] diagnostic driver label.
+   * @returns {Promise<string>} secret.
+   */
+  async #secret(ref, label, driver = 'ssh') {
+    if (this.#resolveSecret === undefined) {
+      throw new DriverUnavailableError(`${label}的凭据服务不可用，无法解析 ${ref}。`, {driver});
+    }
+    const value = await this.#resolveSecret(ref);
+    if (typeof value !== 'string' || value === '') {
+      throw new DriverUnavailableError(`${label}的凭据引用「${ref}」未配置内容。`, {driver});
+    }
+    return value;
+  }
+
+  /**
+   * Resolve the transient TLS client-key passphrase for one call.
+   *
+   * A stored source only carries `tlsKeyPassphraseRef`; the passphrase itself
+   * is resolved per call, handed to the adapter in the connect context, and
+   * never copied onto the connection object, a session summary, a receipt, or
+   * a log line. A request-level transient value is accepted for the draft
+   * connection test, mirroring the SSH passphrase.
+   *
+   * @param {object} connection stored connection.
+   * @param {object|undefined} request runner request.
+   * @returns {Promise<string|undefined>} passphrase, when configured.
+   */
+  async #tlsKeyPassphrase(connection, request) {
+    if (typeof request?.tlsKeyPassphrase === 'string' && request.tlsKeyPassphrase !== '') return request.tlsKeyPassphrase;
+    const ref = connection?.tlsKeyPassphraseRef;
+    if (typeof ref !== 'string' || ref === '') return undefined;
+    return this.#secret(ref, 'TLS 客户端私钥口令', 'tls');
+  }
+
+  /**
+   * Open one adapter session, behind an SSH tunnel when configured.
+   *
+   * The tunnel is opened before the database connection and closed by
+   * `#closeSession` even when the query or connect fails. A tunnel never
+   * replaces database TLS: the effective connection keeps the original host
+   * for certificate identity and only exposes the local forwarded endpoint.
    *
    * @param {object} connection connection.
-   * @param {object} request stream request (see MysqlStreamReader.read).
+   * @param {object} request runner request.
+   * @returns {Promise<{adapter: object, session: object, tunnel: object|null}>} opened session.
+   */
+  async #openSession(connection, request) {
+    const adapter = this.#registry.adapterFor(connection);
+    const connectTimeoutMs = resolveConnectTimeout(connection, this.#defaults);
+    const queryTimeoutMs = resolveQueryTimeout(connection, request?.timeoutMs, this.#defaults);
+    // Resolve the passphrase before any network work so an unreadable
+    // credential fails closed without opening a tunnel or a socket.
+    const tlsKeyPassphrase = await this.#tlsKeyPassphrase(connection, request);
+    let tunnel = null;
+    let effective = connection;
+    if (sshEnabled(connection)) {
+      assertSshTlsCombination(connection, {
+        dialect: connection.dialect,
+        driver: adapter.mode,
+        mode: connectionTlsMode(connection, adapter.mode),
+        trustServerCertificate: connection.trustServerCertificate === true,
+      });
+      const secrets = await this.#sshSecrets(connection, request);
+      tunnel = await openSshTunnel(connection, {
+        ...secrets,
+        signal: request?.signal,
+        timeoutMs: connectTimeoutMs,
+      });
+      effective = {
+        ...connection,
+        sshTunnelActive: true,
+        sshTunnelLocalHost: tunnel.localHost,
+        sshTunnelLocalPort: tunnel.localPort,
+        sshTunnelFingerprint: tunnel.fingerprint,
+      };
+    }
+    try {
+      const session = await adapter.connect(effective, {
+        password: request?.password,
+        signal: request?.signal,
+        // The connect budget is deliberately separate from the statement
+        // budget: a big query may legitimately outlive the TCP/TLS handshake.
+        timeoutMs: connectTimeoutMs,
+        queryTimeoutMs,
+        // Transient only: never persisted on the connection or logged.
+        ...(tlsKeyPassphrase === undefined ? {} : {tlsKeyPassphrase}),
+      });
+      return {adapter, session, tunnel};
+    } catch (error) {
+      if (tunnel !== null) await tunnel.close().catch(() => {});
+      throw error;
+    }
+  }
+
+  /**
+   * Close an adapter session and its tunnel, preserving the first failure.
+   *
+   * @param {{adapter: object, session: object, tunnel: object|null}} opened opened session.
+   * @returns {Promise<void>} resolves after both are closed.
+   */
+  async #closeSession(opened) {
+    let failure = null;
+    try {
+      await opened.adapter.close(opened.session);
+    } catch (error) {
+      failure = error;
+    }
+    if (opened.tunnel !== null) {
+      try {
+        await opened.tunnel.close();
+      } catch (error) {
+        if (failure === null) failure = error;
+      }
+    }
+    if (failure !== null) throw failure;
+  }
+
+  /** @returns {import('./driver-registry.js').DriverRegistry} the driver registry. */
+  get registry() {
+    return this.#registry;
+  }
+
+  /**
+   * Whether the selected adapter supports bounded streaming for a connection.
+   *
+   * The dataset loader uses this to avoid falling back to LIMIT/OFFSET paging
+   * for native PostgreSQL (which would lose the single-query snapshot).
+   *
+   * @param {import('./dialects.js').Connection} connection connection.
+   * @returns {boolean} true when streamRead can be used.
+   */
+  streamable(connection) {
+    const adapter = this.#registry.adapterFor(connection);
+    return adapter.capabilities?.stream === true;
+  }
+
+  /**
+   * Stream one statement through the selected adapter.
+   *
+   * The CLI transport supports streaming only for MySQL (its client's XML mode
+   * is the only stream the existing reader can consume); native adapters
+   * declare streaming support in `capabilities.stream`.
+   *
+   * @param {object} connection connection.
+   * @param {object} request stream request.
    * @returns {Promise<object>} streamed result.
    */
   async streamRead(connection, request) {
-    if (connection.dialect !== 'mysql') throw new Error('streamRead 目前只支持 MySQL。');
-    if (this.#streamer === null) {
-      this.#streamer = new MysqlStreamReader({
-        resolveExecutable: (command, env, signal) => this.#resolveExecutable(command, env, signal),
-        logger: this.#logger,
-        // The captured-output byte cap does not apply to a streamed result:
-        // the stream bounds memory by row count and caps its own byte volume.
-        defaults: {timeoutMs: this.#defaults.timeoutMs, maxRows: this.#defaults.maxRows, maxBytes: this.#defaults.maxBytes},
-      });
+    const adapter = this.#registry.adapterFor(connection);
+    if (adapter.capabilities?.stream !== true) {
+      throw new Error('streamRead 目前只支持 MySQL。');
     }
-    return this.#streamer.read(connection, request);
+    const opened = await this.#openSession(connection, request);
+    try {
+      return await opened.adapter.streamRead(opened.session, {
+        ...request,
+        // The connection-level query ceiling is enforced here, once, so every
+        // adapter and every caller observe the same budget.
+        timeoutMs: resolveQueryTimeout(connection, request.timeoutMs, this.#defaults),
+        maxRows: request.maxRows ?? this.#defaults.maxRows,
+        maxBytes: request.maxBytes ?? this.#defaults.maxBytes,
+      });
+    } finally {
+      await this.#closeSession(opened);
+    }
   }
 
   /**
@@ -101,7 +357,7 @@ export class ReadOnlyRunner {
    *
    * @param {import('./dialects.js').Connection} connection connection.
    * @param {AbortSignal} [signal] cancellation.
-   * @returns {Promise<{available: boolean, reason?: string, executable?: string, enforcement: string, note: string}>} probe result.
+   * @returns {Promise<object>} probe result.
    */
   async probe(connection, signal) {
     const descriptor = DIALECTS[connection.dialect];
@@ -109,43 +365,41 @@ export class ReadOnlyRunner {
     if (!descriptor.supported) {
       return {available: false, reason: `${descriptor.label} 本版未实现，连接不会被启用。`, enforcement: 'none', note: descriptor.readOnlyNote};
     }
-    if (connection.dialect === 'sqlserver') {
-      // SQL Server queries go through the in-process TDS driver, so sqlcmd is
-      // not required at all; only the tedious dependency matters.
-      try {
-        await import('tedious');
-      } catch {
-        return {
-          available: false,
-          reason: 'SQL Server 原生驱动 tedious 未安装：请在本插件目录执行 npm ci --omit=dev 后重启 DSH。',
-          enforcement: 'none',
-          note: descriptor.readOnlyNote,
-        };
-      }
-      return {available: true, executable: 'tedious (native TDS)', enforcement: descriptor.readOnly, note: descriptor.readOnlyNote};
-    }
-    if (descriptor.file) {
-      if (typeof connection.file !== 'string' || connection.file.trim() === '') {
-        return {available: false, reason: 'SQLite 数据源缺少数据库文件路径。', enforcement: 'none', note: descriptor.readOnlyNote};
-      }
-    }
-    const command = connection.command ?? descriptor.client;
+    let adapter;
     try {
-      const executable = await this.#resolveExecutable(command, undefined, signal);
-      return {
-        available: true,
-        executable,
-        enforcement: descriptor.readOnly,
-        note: descriptor.readOnlyNote,
-      };
+      adapter = this.#registry.adapterFor(connection);
     } catch (error) {
+      if (error instanceof DriverUnavailableError) {
+        return {available: false, reason: error.message, enforcement: 'none', note: ''};
+      }
+      throw error;
+    }
+    const probe = await adapter.probe(connection, {signal});
+    if (!sshEnabled(connection)) return probe;
+    // Probe reports the *configured* tunnel; a real SSH handshake happens when
+    // the test query opens the session, so a probe never claims the tunnel is
+    // already verified.
+    try {
+      await import('ssh2');
+    } catch {
       return {
+        ...probe,
         available: false,
-        reason: `未找到数据库客户端「${command}」：请安装该客户端，或在数据源配置中指定可执行文件绝对路径。`,
-        enforcement: 'none',
-        note: descriptor.readOnlyNote,
+        reason: 'SSH 隧道依赖 ssh2 未加载：请在 DSH 插件管理中重新安装或更新本插件，然后重启 DSH；本地开发目录可执行 npm ci。',
+        ssh: {enabled: true, verified: false},
       };
     }
+    return {
+      ...probe,
+      ssh: {
+        enabled: true,
+        host: connection.sshHost,
+        port: connection.sshPort ?? 22,
+        authMode: connection.sshAuthMode,
+        fingerprint: connection.sshHostFingerprint ?? null,
+        verified: false,
+      },
+    };
   }
 
   /**
@@ -155,17 +409,14 @@ export class ReadOnlyRunner {
    * @param {{
    *   sql: string,
    *   password?: string,
+   *   tlsKeyPassphrase?: string,
    *   signal?: AbortSignal,
    *   timeoutMs?: number,
    *   maxRows?: number,
    *   maxBytes?: number,
    *   label?: string,
    * }} request query request.
-   * @returns {Promise<{
-   *   columns: string[], rows: Record<string, string|null>[],
-   *   rowLimitExceeded: boolean, truncated: boolean, exitCode: number,
-   *   elapsedMs: number, executedSql: string, enforcement: string, warnings: string[],
-   * }>} parsed result.
+   * @returns {Promise<object>} parsed result.
    */
   async run(connection, request) {
     const label = request.label ?? 'db-query-read';
@@ -177,131 +428,31 @@ export class ReadOnlyRunner {
     const limited = request.limitInSql === false
       ? {sql: statement, rowLimitExceeded: false}
       : enforceRowLimit(statement, connection.dialect, maxRows);
-    if (connection.dialect === 'sqlserver') {
-      // TDS carries typed values; sqlcmd's delimiter text cannot distinguish
-      // NULL from 'NULL' or preserve embedded newlines.
-      const native = await runSqlServerNative(connection, {
+    const opened = await this.#openSession(connection, request);
+    try {
+      const result = await opened.adapter.query(opened.session, {
+        ...request,
         sql: limited.sql,
-        password: request.password,
         maxRows,
         maxBytes: request.maxBytes ?? this.#defaults.maxBytes,
-        timeoutMs: request.timeoutMs ?? this.#defaults.timeoutMs,
-        signal: request.signal,
+        // Separate from the connect budget and bounded by both the caller and
+        // the persisted per-connection query timeout.
+        timeoutMs: resolveQueryTimeout(connection, request.timeoutMs, this.#defaults),
       });
-      return {...native, executedSql: limited.sql};
-    }
-    const attempt = await this.#execute(connection, limited.sql, request, label);
-    // Fail closed. An earlier design retried without the session read-only
-    // prologue when the client rejected the prologue; that replay could execute a
-    // statement the database had just blocked ("Cannot execute statement in a
-    // READ ONLY transaction") with no session guard at all. A rejected
-    // prologue is now a clear failure, not a silent downgrade.
-    return {...attempt, executedSql: limited.sql};
-  }
-
-  /**
-   * Execute one statement and parse the result.
-   *
-   * @param {import('./dialects.js').Connection} connection connection.
-   * @param {string} sql statement (already limited).
-   * @param {{password?: string, signal?: AbortSignal, timeoutMs?: number, maxRows?: number, maxBytes?: number, [key: string]: unknown}} request request.
-   * @param {string} label label for errors.
-   * @returns {Promise<{
-   *   columns: string[], rows: Record<string, string|null>[], rowLimitExceeded: boolean,
-   *   truncated: boolean, exitCode: number, elapsedMs: number, enforcement: string, warnings: string[],
-   * }>} result.
-   */
-  async #execute(connection, sql, request, label) {
-    const descriptor = DIALECTS[connection.dialect];
-    const template = buildTemplate(connection, {maxRows: request.maxRows ?? this.#defaults.maxRows, structured: true});
-    const command = connection.command ?? descriptor.client;
-    const timeoutMs = request.timeoutMs ?? this.#defaults.timeoutMs;
-    const maxBytes = request.maxBytes ?? this.#defaults.maxBytes;
-    const warnings = [];
-    const external = request.signal;
-    if (external?.aborted) throw new Error(`${label}: 已取消。`);
-    const controller = new AbortController();
-    let timedOut = false;
-    const timer = setTimeout(() => {
-      timedOut = true;
-      controller.abort(new Error(`查询超时（${timeoutMs}ms）`));
-    }, timeoutMs);
-    const onAbort = () => controller.abort(external?.reason);
-    external?.addEventListener('abort', onAbort, {once: true});
-    if (external?.aborted) controller.abort(external.reason);
-    const startedAt = Date.now();
-    try {
-      const executable = await this.#resolveExecutable(command, template.env, controller.signal);
-      const stdinText = buildStdin(connection, template, sql, request.password);
-      controller.signal.throwIfAborted();
-      const spawnArgs = [executable, ...template.argv];
-      let effectiveStdin = stdinText;
-      if (connection.dialect === 'sqlserver') {
-        // sqlcmd via a pipe does not reliably process GO batches; -Q executes
-        // the statement directly and keeps the password out of argv.
-        spawnArgs.push('-Q', sql);
-        effectiveStdin = '';
-      }
-      const handle = this.#spawn({
-        argv: spawnArgs,
-        cwd: process.cwd(),
-        stdio: {
-          stdin: {[STDIN_PAYLOAD_FIELD]: effectiveStdin},
-          stdout: {maxBytes},
-          stderr: {maxBytes},
-        },
-        graceMs: this.#defaults.graceMs,
-        signal: controller.signal,
-        env: {...template.env, ...buildEnv(connection, request.password)},
-      });
-      const outcome = await handle.done;
-      if (timedOut) throw new Error(`${label}: 查询超时（${timeoutMs}ms），结果不完整。`);
-      const stdout = readStream(handle.collected?.stdout);
-      const stderr = readStream(handle.collected?.stderr);
-      const elapsedMs = Date.now() - startedAt;
-      const cleanStdout = redactText(stdout.text, [request.password]);
-      const cleanStderr = redactText(stderr.text, [request.password]);
-      if (controller.signal.aborted && external?.aborted) {
-        throw new Error(`${label}: 已取消。`);
-      }
-      if (outcome.exitCode !== 0) {
-        const password = request.password;
-        // A secret shorter than three characters cannot be redacted without
-        // mangling unrelated text; hide the client error instead of leaking the error text.
-        const shortSecret = typeof password === 'string' && password !== '' && password.length < 3;
-        const reason = shortSecret
-          ? '客户端报错中包含无法安全脱敏的短密码，原始错误已隐藏；请改用至少 3 个字符的密码。'
-          : (cleanStderr.trim() !== '' ? cleanStderr.trim() : cleanStdout.trim());
-        return {
-          columns: [],
-          rows: [],
-          rowLimitExceeded: false,
-          truncated: stdout.lossy || stderr.lossy,
-          exitCode: outcome.exitCode,
-          elapsedMs,
-          // The statement did not produce a result; do not claim session-level
-          // read-only enforcement for a run that was rejected before rows.
-          enforcement: 'none',
-          warnings: ['客户端以非零状态退出，未取得结果数据；会话级只读是否生效无法确认。'],
-          stderr: reason.slice(0, 4000),
-        };
-      }
-      const parsed = parseStructuredOutput(connection, cleanStdout, {maxRows: request.maxRows ?? this.#defaults.maxRows});
-      if (stdout.lossy || stderr.lossy) warnings.push('客户端输出达到捕获上限，结果可能被截断。');
-      if (parsed.rowLimitExceeded) warnings.push('结果超过行数上限，已被截断。');
-      return {
-        columns: parsed.columns,
-        rows: parsed.rows,
-        rowLimitExceeded: parsed.rowLimitExceeded,
-        truncated: stdout.lossy || stderr.lossy,
-        exitCode: 0,
-        elapsedMs,
-        enforcement: descriptor.readOnly,
-        warnings,
-      };
+      // The row ceiling is enforced inside the SQL for every dialect that
+      // accepts a limit clause, so the adapter can only ever observe exactly
+      // `maxRows` rows — never `maxRows + 1`. Without promoting that fact here
+      // the caller could not distinguish a complete N-row result from a
+      // silently truncated one. A dialect whose client output already reports
+      // the overflow keeps its own (exact) flag.
+      const rowLimitExceeded = result.rowLimitExceeded === true
+        || (limited.limited === true && result.rows.length >= maxRows);
+      const warnings = rowLimitExceeded && result.rowLimitExceeded !== true
+        ? [...(result.warnings ?? []), `结果达到行数上限 ${maxRows} 行，可能仍有未返回的行。`]
+        : result.warnings;
+      return {...result, rowLimitExceeded, warnings, executedSql: limited.sql};
     } finally {
-      clearTimeout(timer);
-      external?.removeEventListener('abort', onAbort);
+      await this.#closeSession(opened);
     }
   }
 
@@ -403,25 +554,9 @@ export class ReadOnlyRunner {
 }
 
 /**
- * Read one captured stream.
- *
- * @param {{readFrom: (offset: number) => {text: string, lossy: boolean}} | undefined} reader captured stream.
- * @returns {{text: string, lossy: boolean}} text and truncation flag.
- */
-function readStream(reader) {
-  if (reader === undefined || reader === null) return {text: '', lossy: false};
-  try {
-    const read = reader.readFrom(0);
-    return {text: String(read?.text ?? ''), lossy: read?.lossy === true};
-  } catch {
-    return {text: '', lossy: false};
-  }
-}
-
-/**
  * Create a runner backed by the Cordis subprocess service.
  *
- * @param {{subprocess: object, logger?: object, defaults?: object}} context host context.
+ * @param {{subprocess: object, logger?: object, defaults?: object, nativeDrivers?: boolean|{mysql?: boolean, postgres?: boolean, oracle?: boolean}, resolveSecret?: (ref: string) => Promise<string|undefined>}} context host context.
  * @returns {ReadOnlyRunner} runner.
  */
 export function createRunner(context) {
@@ -431,5 +566,7 @@ export function createRunner(context) {
     resolveExecutable: (command, env, signal) => subprocess.resolveExecutable(command, env, signal),
     logger: context.logger,
     defaults: context.defaults,
+    nativeEnabled: context.nativeDrivers,
+    resolveSecret: context.resolveSecret,
   });
 }

@@ -2,7 +2,61 @@
 
 **English** | [简体中文](CHANGELOG.zh-CN.md)
 
-This document records official releases, feature improvements, compatibility changes, and known limitations of AI Database Assistant (DSH Plugin).
+This document records the official releases, feature improvements, compatibility changes, and known limitations of AI Database Assistant (DSH Plugin).
+
+## 1.2.0
+
+1.2.0 is the five-database release. Every supported engine now has a built-in driver where the runtime provides it, and one shared, security-first connection workflow, with optional TLS and SSH on top. Read-only querying, result history, and XLSX/CSV/SQL export keep working exactly as before.
+
+> Version 1.1.0 was an internal development iteration and was never published to npm or GitHub Releases. All of its changes are included in 1.2.0.
+
+### Added
+
+- **Built-in drivers for all five databases.** MySQL uses `mysql2` 3.24.6, PostgreSQL uses `pg` 8.23.1, SQL Server uses the native `tedious` 20.3.9 TDS reader, Oracle uses the `oracledb` 26.0.0 Thin driver, and SQLite uses the built-in `node:sqlite` reader, which is part of Node.js 24+ rather than an npm package, so on Node.js 22 a new SQLite connection uses the `sqlite3` command-line client instead. The command-line clients (`mysql`, `psql`, `sqlcmd`, `sqlplus`, `sqlite3`) remain available as an explicit compatibility mode.
+- **Oracle Thin is generally available.** New Oracle connections use the built-in Thin driver and support Service Name, SID, TNS Alias, and a custom descriptor, over plain TCP or TCPS. Oracle 11.2 and older cannot use Thin; the plugin explains the incompatibility and offers an explicit switch to SQL*Plus instead of changing your settings.
+- **One connection workflow for the four network databases:** Basic → Driver & protocol → SSL/TLS → SSH tunnel → Advanced → Actions. SQLite uses the same form without the TLS and SSH sections. Sections collapse with a live summary, and the layout adapts from two columns to one on narrow windows, in light and dark themes.
+- **Test and Save are separate actions.** *Test connection* exercises the form as typed, including a password or TLS key passphrase you have not saved, and writes nothing: no connection, no status, no credential. *Save connection* stores the configuration but does not claim the connection works.
+- **Staged diagnostics** for configuration, DNS, TCP, SSH, TLS, authentication, and server version, with 16 stable error categories that keep the original database error codes while redacting secrets.
+- **TLS for MySQL, PostgreSQL, SQL Server, and Oracle.** MySQL and PostgreSQL offer disabled / encrypted only / verify CA / verify CA and hostname; SQL Server adds a custom CA with server-name verification; Oracle offers `required` and `verify-dn`, and `verify-dn` can use the operating-system trust store. A certificate or identity failure always fails closed — the plugin never silently downgrades to an unencrypted connection.
+- **SSH tunnels for MySQL, PostgreSQL, SQL Server, and Oracle**, with password or private-key authentication (including encrypted keys). The host key is always checked against a fingerprint you saved; an unknown key is refused, and the observed fingerprint is shown so you can confirm it deliberately.
+- **SQL Server named instances** (`instanceName` without a fixed port), plus the `sqlcmd` compatibility mode.
+- **Per-connection timeouts** for connecting and for queries, independent of each other.
+- **Whitelisted custom parameters** for the advanced cases (MySQL `timezone`/`appName`, PostgreSQL `application_name`, SQL Server `appName`); unknown keys are rejected rather than silently ignored.
+- **Native directory pickers and an in-app file browser** for CA files, client certificates and keys, Oracle Wallets, TNS directories, and SQLite database files.
+- **Connection receipts** that record the driver, transport, TLS verification level, SSH use, server version, and the time of the last connection test, and are invalidated when the configuration changes.
+
+### Changed
+
+- **New connections are secure by default.** New MySQL, PostgreSQL, and SQL Server connections with built-in drivers use TLS with full server-identity verification; a new Oracle Thin connection uses TCPS `required`; SQLite opens the file read-only and needs no TLS.
+- **Existing connections are never migrated.** A connection saved without a driver, TLS mode, or SSH setting keeps the transport and protections it had. Loading, copying, importing, and restarting do not rewrite it.
+- **Switching between the built-in driver and the command-line client keeps the TLS and SSH settings dormant** instead of deleting them, so switching back restores the same configuration.
+- **Saving no longer implies a working connection.** The interface distinguishes "not verified", "last test failed", and "saved but unavailable".
+- **Missing-driver messages point first at the supported fix:** reinstall or update the plugin in the DSH plugin manager and restart DSH. A local development directory may still install dependencies with `npm ci --omit=dev`.
+- **XLSX exports respect Excel's 1,048,576-row sheet limit** and report `XLSX_ROW_LIMIT` instead of writing a truncated or incomplete workbook.
+
+### Fixed
+
+- **SSH password and private-key passphrase saving.** A connection that tested successfully could fail to save with a missing-credential error; SSH secrets are now written as DSH credentials before the connection is validated, and a failed save removes only the credential it created and restores the previous one when editing.
+- **MySQL query timeouts now stop the statement on the server**, instead of leaving it running and blocking later operations.
+- **Truncated results are now detected reliably**, including the case where the row limit is reached exactly, so an incomplete result is never presented or exported as complete.
+- **Oracle connection and TLS failures are classified correctly**: transport interruptions are no longer reported as "database does not exist", and TLS handshake failures are no longer reported as an unsupported feature.
+- **Long-latency reads** adapt their fetch batch to the observed row width, and the command-line transport retries connection establishment only, never a SQL error or a timeout.
+- **A damaged connection store now fails closed.** If the saved-connection file cannot be parsed, the plugin refuses the operation instead of replacing it with an empty list, so a damaged file cannot silently erase every saved connection.
+- **Password and TLS-secret saves are compensated.** A failed save no longer leaves an orphan credential behind, and a connection is not reported as failed because of the credential it just wrote.
+- **A saved SSH host key is verified before authentication** on the diagnostic probe path as well as on query connections, so a changed host key is refused before any credential is sent.
+- **`maxResultBytes` is clamped to the supported 1 MiB–256 MiB range** instead of accepting an out-of-range value.
+
+### Known limitations
+
+- **No user-initiated query cancel.** A query stops at its timeout or when it reaches the row or byte ceiling.
+- **No separate reconciliation workbench.** The plugin supports AI-assisted read-only SQL analysis and comparison; there is no reconciliation task, rule editor, mapping editor, or difference report.
+- **Oracle 11.2 requires SQL*Plus.** The built-in Thin driver needs Oracle 12.1 or later.
+- **The built-in SQLite reader requires Node.js 24+.** On Node.js 22 a new SQLite connection uses the `sqlite3` command-line client instead; the plugin states the reason rather than weakening read-only protection.
+- **Some TCP/TLS combinations are refused by design** rather than downgraded: Oracle Thin with TCPS and an SSH tunnel, a TNS alias combined with TCPS, and strict command-line TLS verification behind a local tunnel.
+- **In-app file browsing depends on a host capability.** When the DSH build exposes only the native directory picker, the Browse button explains that in-app browsing is unavailable and asks for an absolute path.
+- **Results are limited by default to 8 MiB** (configurable from 1 MiB to 256 MiB) and 200,000 rows per source. An incomplete result cannot be exported as complete.
+- **Saving a connection does not verify it.** Use *Test connection* before relying on a saved connection, and again after copying or editing it.
+- **SQL Server time precision:** fractional seconds beyond millisecond precision in `datetime2`, `time`, and `datetimeoffset` may be read at millisecond precision. Convert the column to text in the query to keep full precision.
 
 ## 1.0.4
 

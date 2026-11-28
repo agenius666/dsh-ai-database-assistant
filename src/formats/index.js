@@ -17,6 +17,7 @@ import {readXlsx} from './xlsx.js';
 import {writeXlsx} from './xlsx-write.js';
 
 export {DEFAULT_MAX_ROWS, decodeText, parseJsonRecords, parseTextLog, readCsvText, readXlsx, writeXlsx};
+export {XLSX_MAX_SHEET_ROWS, XLSX_MAX_DATA_ROWS, XlsxRowLimitError, assertXlsxRowCapacity} from './xlsx-write.js';
 
 /**
  * 统一解析结果。

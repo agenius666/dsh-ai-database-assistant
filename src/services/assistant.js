@@ -21,6 +21,7 @@ import {createInterface} from 'node:readline';
 import {dirname, join} from 'node:path';
 
 import {AssistantError, ERROR_CODES} from '../core/errors.js';
+import {StoreCorruptError} from '../store.js';
 import {assertReadOnly, looksLikeCredential} from '../core/sql-safety.js';
 import {analyzeSql} from '../core/sql-review.js';
 import {explainClientFailure} from '../db/dialects.js';
@@ -113,9 +114,11 @@ export class AssistantService {
   #activeQueries = new Set();
   /** @type {boolean} set by dispose so late calls fail instead of writing. */
   #disposed = false;
+  /** @type {(path: string, workbook: object) => Promise<void>} XLSX writer (injectable for boundary tests). */
+  #xlsxWriter;
 
   /**
-   * @param {{store: object, projects: object, runner?: object, logger?: object, config?: object}} options composition.
+   * @param {{store: object, projects: object, runner?: object, logger?: object, config?: object, xlsxWriter?: Function}} options composition.
    */
   constructor(options) {
     this.#store = options.store;
@@ -123,14 +126,19 @@ export class AssistantService {
     this.#runner = options.runner ?? null;
     this.#logger = options.logger ?? {};
     this.#config = options.config ?? {};
+    this.#xlsxWriter = options.xlsxWriter ?? writeXlsx;
     const requested = Number(this.#config.previewRows ?? PREVIEW_LIMITS.defaultValue);
     this.#previewLimit = Number.isFinite(requested)
       ? Math.min(Math.max(Math.trunc(requested), PREVIEW_LIMITS.min), PREVIEW_LIMITS.max)
       : PREVIEW_LIMITS.defaultValue;
+    const MIB = 1024 * 1024;
     const configuredBytes = Number(this.#config.maxResultBytes);
-    this.#maxBytes = Number.isFinite(configuredBytes) && configuredBytes >= 1024 * 1024
-      ? Math.min(Math.trunc(configuredBytes), 1024 * 1024 * 1024)
-      : 256 * 1024 * 1024;
+    // Effective byte ceiling. A configured numeric value is clamped to the
+    // documented 1 MiB–256 MiB range; when the key is absent or not finite the
+    // service uses the same 8 MiB default the plugin passes (index.js DEFAULTS).
+    this.#maxBytes = Number.isFinite(configuredBytes)
+      ? Math.min(Math.max(Math.trunc(configuredBytes), MIB), 256 * MIB)
+      : 8 * MIB;
   }
 
   /**
@@ -355,6 +363,79 @@ export class AssistantService {
   }
 
   /**
+   * Read one durable per-project JSON record without destroying it on corruption.
+   *
+   * The store's default corrupt policy quarantines a damaged file and returns
+   * the fallback, so the next write would persist an empty index and the user's
+   * result/session history would silently disappear from the workbench. Reads
+   * fail with the actionable `storage-corrupt` error and keep the original
+   * bytes; a missing file still returns the fallback (the genuine first-start
+   * state).
+   *
+   * @template T
+   * @param {string} relative relative file path.
+   * @param {T} fallback value used when the file is missing.
+   * @param {string} label human label used in messages.
+   * @param {(value: unknown) => boolean} [isValid] shape check for an existing file.
+   * @returns {Promise<T>} parsed record.
+   */
+  async #readDurableJson(relative, fallback, label, isValid = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)) {
+    let state;
+    try {
+      state = await this.#store.readJson(relative, fallback, {corrupt: 'throw'});
+    } catch (error) {
+      if (!(error instanceof StoreCorruptError)) throw error;
+      this.#logger.warn?.(`ai-database-assistant: ${label}损坏，拒绝读取/写入：${error.filePath}`);
+      throw new AssistantError(
+        ERROR_CODES.storageCorrupt,
+        `${label} ${relative} 无法解析（JSON 损坏）。为避免用空索引覆盖现有结果历史，已拒绝读取和写入；原文件未被修改或删除。请修复或恢复插件数据目录下的该文件后重试（结果快照目录未被删除）。`,
+        {status: 500},
+      );
+    }
+    if (!isValid(state)) {
+      this.#logger.warn?.(`ai-database-assistant: ${label}结构不合法，拒绝读取/写入：${relative}`);
+      throw new AssistantError(
+        ERROR_CODES.storageCorrupt,
+        `${label} ${relative} 格式不正确。为避免用空索引覆盖现有结果历史，已拒绝读取和写入；原文件未被修改。请修复或恢复该文件后重试。`,
+        {status: 500},
+      );
+    }
+    return state;
+  }
+
+  /**
+   * Read one project's result index (results.json) with the strict reader.
+   *
+   * @param {string} projectId project id.
+   * @returns {Promise<{results: object[]}>} result index.
+   */
+  async #readResultIndex(projectId) {
+    return this.#readDurableJson(
+      `projects/${projectId}/results.json`,
+      {results: []},
+      '结果索引',
+      (value) => value !== null && typeof value === 'object' && !Array.isArray(value) && Array.isArray(value.results),
+    );
+  }
+
+  /**
+   * Read one session's final-query state with the strict reader.
+   *
+   * @param {string} projectId project id.
+   * @param {string} sessionId session id.
+   * @param {object|null} fallback value used when the file is missing.
+   * @returns {Promise<object|null>} state.
+   */
+  async #readSessionState(projectId, sessionId, fallback) {
+    return this.#readDurableJson(
+      this.#sessionStatePath(projectId, sessionId),
+      fallback,
+      '会话最终查询状态',
+      (value) => value === null || (typeof value === 'object' && !Array.isArray(value)),
+    );
+  }
+
+  /**
    * List recent results of a project (metadata only).
    *
    * @param {string} projectId project id.
@@ -363,7 +444,7 @@ export class AssistantService {
    */
   async listResults(projectId, options = {}) {
     await this.#projects.requireProject(projectId);
-    const state = await this.#store.readJson(`projects/${projectId}/results.json`, {results: []});
+    const state = await this.#readResultIndex(projectId);
     return (state.results ?? [])
       .filter((entry) => entry.cleared !== true)
       .slice()
@@ -399,7 +480,7 @@ export class AssistantService {
   async listResultsPage(projectId, options = {}) {
     await this.#projects.requireProject(projectId);
     const pageSize = Math.min(Math.max(Math.trunc(Number(options.pageSize ?? 10)), 1), 50);
-    const state = await this.#store.readJson(`projects/${projectId}/results.json`, {results: []});
+    const state = await this.#readResultIndex(projectId);
     const sorted = (state.results ?? [])
       .filter((entry) => entry.cleared !== true)
       .slice()
@@ -663,6 +744,8 @@ export class AssistantService {
     let journalRelative = null;
     /** @type {{files: string[], backups: {target: string, backup: string}[]}} */
     const journalEntry = {files: [], backups: []};
+    /** Per-format failures; one format must not abort the other formats. */
+    const formatErrors = [];
     try {
       await mkdir(stageDir, {recursive: true, mode: 0o700});
       // Ownership marker: stale-stage cleanup may only remove directories this
@@ -671,12 +754,25 @@ export class AssistantService {
       for (const format of formats) {
         const finalName = `${deliveryBase}.${format}`;
         const staged = join(stageDir, finalName);
-        if (format === 'csv') await writeCsvFile(staged, meta.columns, rows);
-        else if (format === 'sql') await writeFile(staged, buildSqlFile(meta), {encoding: 'utf8', mode: 0o600});
-        else await writeXlsx(staged, buildWorkbook(meta, rows));
-        const info = await stat(staged);
-        if (!info.isFile() || info.size === 0) throw new Error(`${format.toUpperCase()} 生成结果为空或不是文件`);
-        planned.push({format, name: finalName, staged, target: join(realTarget, finalName), bytes: info.size});
+        try {
+          if (format === 'csv') await writeCsvFile(staged, meta.columns, rows);
+          else if (format === 'sql') await writeFile(staged, buildSqlFile(meta), {encoding: 'utf8', mode: 0o600});
+          else await this.#xlsxWriter(staged, buildWorkbook(meta, rows));
+          const info = await stat(staged);
+          if (!info.isFile() || info.size === 0) throw new Error(`${format.toUpperCase()} 生成结果为空或不是文件`);
+          planned.push({format, name: finalName, staged, target: join(realTarget, finalName), bytes: info.size});
+        } catch (error) {
+          await rm(staged, {force: true}).catch(() => {});
+          const code = error?.code ?? 'EXPORT_FORMAT_ERROR';
+          const message = error instanceof Error ? error.message : String(error);
+          formatErrors.push({format, code, message});
+          this.#logger.warn?.(`ai-database-assistant: ${format.toUpperCase()} 导出失败（${code}）：${error instanceof Error ? error.stack ?? message : message}`);
+        }
+      }
+      if (planned.length === 0) {
+        const xlsxError = formatErrors.find((entry) => entry.code === 'XLSX_ROW_LIMIT');
+        if (xlsxError !== undefined) throw new AssistantError(ERROR_CODES.invalidInput, xlsxError.message);
+        throw new AssistantError(ERROR_CODES.internal, `导出失败：所有请求的格式均未生成${formatErrors.length > 0 ? `：${formatErrors.map((entry) => `${entry.format}: ${entry.message}`).join('；')}` : ''}`);
       }
       // Journal the planned commit so an interrupted delivery can be identified
       // on the next export. The journal lives in the plugin store, never in the
@@ -759,7 +855,16 @@ export class AssistantService {
     meta.exported = {at: new Date().toISOString(), directory: realTarget, baseName, files: delivered.map((entry) => entry.name), stamp};
     await this.#store.writeJson(`projects/${projectId}/results/${resultId}/meta.json`, meta);
     await this.#indexLocked(projectId, meta);
-    return {resultId, directory: realTarget, baseName, rowCount: meta.rowCount, files: delivered, warnings: [], recovered};
+    return {
+      resultId,
+      directory: realTarget,
+      baseName,
+      rowCount: meta.rowCount,
+      files: delivered,
+      errors: formatErrors,
+      warnings: formatErrors.map((entry) => `${entry.format.toUpperCase()} 导出失败：${entry.message}`),
+      recovered,
+    };
     });
   }
 
@@ -783,7 +888,7 @@ export class AssistantService {
    */
   async #indexLocked(projectId, meta) {
     const path = `projects/${projectId}/results.json`;
-    const state = await this.#store.readJson(path, {results: []});
+    const state = await this.#readResultIndex(projectId);
     const results = Array.isArray(state.results) ? state.results : [];
     const index = results.findIndex((entry) => entry.resultId === meta.resultId);
     const entry = {...meta, preview: undefined, previewRows: undefined};
@@ -1004,7 +1109,7 @@ export class AssistantService {
   async #recordFinal(projectId, sessionId, patch) {
     await this.#withProjectLock(projectId, async () => {
       const path = this.#sessionStatePath(projectId, sessionId);
-      const state = await this.#store.readJson(path, {sessionId, latestFinal: null});
+      const state = await this.#readSessionState(projectId, sessionId, {sessionId, latestFinal: null});
       state.sessionId = sessionId;
       state.latestFinal = {...state.latestFinal, ...patch, at: new Date().toISOString()};
       // A recovered success must not keep the previous failure reason around.
@@ -1034,7 +1139,7 @@ export class AssistantService {
    */
   async latestFinalSummary(projectId, sessionId) {
     if (typeof sessionId !== 'string' || sessionId === '') return null;
-    const state = await this.#store.readJson(this.#sessionStatePath(projectId, sessionId), null);
+    const state = await this.#readSessionState(projectId, sessionId, null);
     if (state === null || state.latestFinal === null || state.latestFinal === undefined) return null;
     return {...state.latestFinal, sessionId};
   }
@@ -1090,7 +1195,7 @@ export class AssistantService {
     await this.#projects.requireProject(projectId);
     return this.#withProjectLock(projectId, async () => {
     const keep = Math.min(Math.max(Math.trunc(Number(options.keep ?? 10)), 1), 200);
-    const state = await this.#store.readJson(`projects/${projectId}/results.json`, {results: []});
+    const state = await this.#readResultIndex(projectId);
     const sorted = [...(state.results ?? [])].sort((left, right) => (left.createdAt < right.createdAt ? 1 : -1));
     const kept = sorted.slice(0, keep);
     const removed = sorted.slice(keep);

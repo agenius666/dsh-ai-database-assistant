@@ -12,6 +12,8 @@
  * @module src/db/sqlserver-native
  */
 import {createRequire} from 'node:module';
+
+import {buildSqlServerTls} from './sqlserver-tls.js';
 /**
  * Install an exact TDS DECIMAL/NUMERIC reader.
  *
@@ -224,10 +226,98 @@ export function sqlServerValue(value, metadata) {
 }
 
 /**
+ * Build the tedious connection config for one source.
+ *
+ * Named instances are passed as `options.instanceName` with **no port**:
+ * tedious 20.3.9 rejects a config that carries both. sqlcmd likewise uses
+ * `server\\instance` instead of `server,port`.
+ *
+ * @param {object} connection source connection.
+ * @param {{password?: string, timeoutMs?: number, connectTimeoutMs?: number}} [request] request budgets.
+ * @returns {{config: object, tls: object, warnings: string[]}} tedious config and warnings.
+ * @throws {Error} on an unsupported combination or parameter.
+ */
+export function buildSqlServerNativeConfig(connection, request = {}) {
+  let tls;
+  try {
+    tls = buildSqlServerTls(connection);
+  } catch (error) {
+    throw new Error(`SQL Server TLS 配置错误：${error instanceof Error ? error.message : String(error)}`);
+  }
+  const warnings = [];
+  const instance = typeof connection.sqlserverInstance === 'string' && connection.sqlserverInstance.trim() !== ''
+    ? connection.sqlserverInstance.trim()
+    : undefined;
+  if (instance !== undefined && !/^[A-Za-z0-9_.$-]+$/.test(instance)) {
+    throw new Error('SQL Server 命名实例包含不支持的字符。');
+  }
+  const tunnelled = connection.sshTunnelActive === true && Number.isInteger(connection.sshTunnelLocalPort);
+  if (instance !== undefined && tunnelled) {
+    // Instance discovery uses the SQL Browser service over UDP 1434, which a
+    // plain TCP tunnel does not forward; pretending otherwise would fail with
+    // an opaque timeout.
+    throw new Error('SQL Server 命名实例依赖 SQL Browser（UDP 1434）解析，无法经 SSH 隧道转发；请改用固定端口，或在隧道远端直接指定实例的实际端口。');
+  }
+  let appName;
+  const customParams = connection.customParams;
+  if (customParams !== undefined && customParams !== null) {
+    if (typeof customParams !== 'object' || Array.isArray(customParams)) {
+      throw new Error('SQL Server 自定义连接参数必须是键值对象。');
+    }
+    for (const [key, raw] of Object.entries(customParams)) {
+      if (raw === undefined || raw === null || String(raw).trim() === '') continue;
+      if (key !== 'appName') {
+        throw new Error(`SQL Server 原生驱动 tedious 20.3.9 无法应用自定义连接参数「${key}」；可用参数：appName。`);
+      }
+      appName = String(raw).trim();
+    }
+  }
+  if (instance !== undefined && Number.isInteger(connection.port) && connection.port > 0) {
+    // Historical sources may carry both. The instance is authoritative; do not
+    // change stored data, but make the ignored port explicit.
+    warnings.push('已配置 SQL Server 命名实例，固定端口被忽略。');
+  }
+  // Direct connections keep tedious' default (the server host). Through a
+  // tunnel the TCP peer is local, so the certificate host must be supplied
+  // explicitly; `tlsServerName` overrides it in both cases.
+  const serverName = tls.serverName ?? (tunnelled ? connection.host : undefined);
+  const requestTimeoutMs = request.timeoutMs ?? 30_000;
+  const connectTimeoutMs = request.connectTimeoutMs ?? requestTimeoutMs;
+  const config = {
+    // Through an SSH tunnel the TCP peer is local, but the certificate must
+    // still be checked against the real database name (options.serverName).
+    server: tunnelled ? (connection.sshTunnelLocalHost ?? '127.0.0.1') : (connection.host ?? '127.0.0.1'),
+    authentication: {
+      type: 'default',
+      options: {userName: connection.user ?? 'sa', password: request.password ?? ''},
+    },
+    options: {
+      ...(instance === undefined
+        ? {port: tunnelled ? connection.sshTunnelLocalPort : (connection.port ?? 1433)}
+        : {instanceName: instance}),
+      ...(serverName === undefined ? {} : {serverName}),
+      database: connection.database,
+      encrypt: tls.encrypt,
+      trustServerCertificate: tls.trustServerCertificate,
+      ...(tls.cryptoCredentialsDetails === undefined ? {} : {cryptoCredentialsDetails: tls.cryptoCredentialsDetails}),
+      ...(appName === undefined ? {} : {appName}),
+      rowCollectionOnRequestCompletion: false,
+      useColumnNames: false,
+      useUTC: false,
+      // Handshake and statement budgets are independent.
+      connectionTimeout: connectTimeoutMs,
+      requestTimeout: requestTimeoutMs,
+      cancelTimeout: 5_000,
+    },
+  };
+  return {config, tls, warnings};
+}
+
+/**
  * Execute one read-only statement through the native TDS driver.
  *
  * @param {object} connection source connection.
- * @param {{sql: string, password?: string, maxRows: number, timeoutMs?: number, signal?: AbortSignal}} request request.
+ * @param {{sql: string, password?: string, maxRows: number, timeoutMs?: number, connectTimeoutMs?: number, signal?: AbortSignal}} request request.
  * @returns {Promise<object>} run-shaped result.
  */
 export async function runSqlServerNative(connection, request) {
@@ -242,25 +332,7 @@ export async function runSqlServerNative(connection, request) {
   const started = Date.now();
   const maxRows = Math.max(1, request.maxRows ?? 1000);
   const maxBytes = Math.max(1024 * 1024, request.maxBytes ?? 8 * 1024 * 1024);
-  const config = {
-    server: connection.host ?? '127.0.0.1',
-    authentication: {
-      type: 'default',
-      options: {userName: connection.user ?? 'sa', password: request.password ?? ''},
-    },
-    options: {
-      port: connection.port ?? 1433,
-      database: connection.database,
-      encrypt: true,
-      trustServerCertificate: connection.trustServerCertificate === true,
-      rowCollectionOnRequestCompletion: false,
-      useColumnNames: false,
-      useUTC: false,
-      connectionTimeout: request.timeoutMs ?? 30_000,
-      requestTimeout: request.timeoutMs ?? 30_000,
-      cancelTimeout: 5_000,
-    },
-  };
+  const {config, warnings: configWarnings} = buildSqlServerNativeConfig(connection, request);
   const conn = new Connection(config);
   const columns = [];
   const rows = [];
@@ -272,7 +344,7 @@ export async function runSqlServerNative(connection, request) {
   let stopped = false;
   let timer = null;
   let abortHandler = null;
-  const warnings = [];
+  const warnings = [...configWarnings];
 
   const cleanup = () => {
     if (timer !== null) clearTimeout(timer);

@@ -23,7 +23,7 @@ import {defaultStorageRoot, JsonStore} from './src/store.js';
 export const name = 'ai-database-assistant';
 
 /** Plugin version; must match package.json. */
-export const PLUGIN_VERSION = '1.0.4';
+export const PLUGIN_VERSION = '1.2.0';
 
 /** Default limits, all overridable through the bundle patch `config`. */
 export const DEFAULTS = Object.freeze({
@@ -35,6 +35,12 @@ export const DEFAULTS = Object.freeze({
   maxExceptions: 20_000,
   maxRowsPerSource: 200_000,
   maxRowsPerTool: 200,
+  // Native selection is authorized per dialect and the product default is open
+  // for every adapter that passed release acceptance: MySQL (phase 3),
+  // PostgreSQL (phase 4) and Oracle Thin (phase 12). An explicit `false` here
+  // (host config or administrator) still disables that dialect, and the runtime
+  // capability check still runs for every new native connection.
+  nativeDrivers: {mysql: true, postgres: true, oracle: true},
 });
 
 /**
@@ -70,6 +76,16 @@ class LazyRunner {
       throw new Error('数据库执行器尚未就绪：宿主 subprocess 服务未挂载。文件数据源仍可使用，数据库数据源暂不可用。');
     }
     return this.#inner;
+  }
+
+  /**
+   * Whether the real runner can stream this connection.
+   *
+   * @param {object} connection connection.
+   * @returns {boolean} true when streaming is supported.
+   */
+  streamable(connection) {
+    return this.#require().streamable(connection);
   }
 
   /**
@@ -180,6 +196,7 @@ export function apply(ctx, config = {}) {
       queryTimeoutMs: settings.queryTimeoutMs,
       maxResultBytes: settings.maxResultBytes,
       maxRowsPerTool: settings.maxRowsPerTool,
+      nativeDrivers: settings.nativeDrivers,
     },
   });
 
@@ -196,6 +213,16 @@ export function apply(ctx, config = {}) {
           timeoutMs: settings.queryTimeoutMs,
           maxBytes: settings.maxResultBytes,
           maxRows: settings.maxRowsPerTool,
+        },
+        nativeDrivers: settings.nativeDrivers,
+        // SSH passwords/passphrases use the existing DSH credential store; the
+        // runner resolves them per connection and never persists them.
+        resolveSecret: async (ref) => {
+          const credentials = ctx.get('credentials');
+          if (credentials === undefined || credentials === null || typeof credentials.resolve !== 'function') return undefined;
+          const resolved = await credentials.resolve(ref).catch(() => undefined);
+          const value = resolved === undefined || resolved === null ? '' : String(resolved.value ?? '');
+          return value === '' ? undefined : value;
         },
       }),
     );
