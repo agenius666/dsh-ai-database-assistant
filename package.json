@@ -1,7 +1,6 @@
-
 {
   "name": "@agenius/dsh-ai-database-assistant",
-  "version": "1.0.4",
+  "version": "1.2.0",
   "type": "module",
   "main": "./index.js",
   "engines": {
@@ -65,6 +64,10 @@
     }
   },
   "dependencies": {
+    "mysql2": "3.24.6",
+    "oracledb": "26.0.0",
+    "pg": "8.23.1",
+    "ssh2": "1.17.0",
     "tedious": "20.3.9"
   },
   "author": "AI Database Assistant contributors",

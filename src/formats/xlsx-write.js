@@ -29,7 +29,10 @@ const FLAG_UTF8 = 0x0800;
 const DOS_DATE = (1 << 5) | 1;
 
 /** Excel 单工作表行数上限（含表头）。 */
-const MAX_SHEET_ROWS = 1048576;
+export const XLSX_MAX_SHEET_ROWS = 1_048_576;
+/** Maximum data rows when one header row is written. */
+export const XLSX_MAX_DATA_ROWS = XLSX_MAX_SHEET_ROWS - 1;
+const MAX_SHEET_ROWS = XLSX_MAX_SHEET_ROWS;
 
 /** Excel 单工作表列数上限。 */
 const MAX_SHEET_COLUMNS = 16384;
@@ -46,8 +49,39 @@ const NUMERIC_TEXT = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
 /** 工作表名非法字符。 */
 const INVALID_SHEET_NAME = /[[\]\\/?*:]/;
 
+/** XLSX worksheet row-limit error; callers can distinguish this from I/O errors. */
+export class XlsxRowLimitError extends Error {
+  /**
+   * @param {number} dataRows actual data rows.
+   * @param {string} sheetName sheet name.
+   */
+  constructor(dataRows, sheetName) {
+    super(`导出失败：XLSX 单个工作表最多支持 ${XLSX_MAX_SHEET_ROWS.toLocaleString('en-US')} 行（含表头）。工作表「${sheetName}」当前有 ${dataRows.toLocaleString('en-US')} 行数据（另加 1 行表头），已超出限制，请改用 CSV 或 SQL 格式。`);
+    this.name = 'XlsxRowLimitError';
+    this.code = 'XLSX_ROW_LIMIT';
+    this.dataRows = dataRows;
+    this.maxDataRows = XLSX_MAX_DATA_ROWS;
+    this.sheetName = sheetName;
+  }
+}
+
+/**
+ * Assert that a worksheet can fit in Excel, including exactly one header row.
+ *
+ * @param {number} dataRows data rows.
+ * @param {string} [sheetName] sheet name.
+ * @returns {void}
+ * @throws {XlsxRowLimitError} when the worksheet would exceed Excel's limit.
+ */
+export function assertXlsxRowCapacity(dataRows, sheetName = 'Sheet1') {
+  const count = Number(dataRows);
+  if (!Number.isSafeInteger(count) || count < 0) throw new TypeError('XLSX 行数必须是非负整数');
+  if (count + 1 > XLSX_MAX_SHEET_ROWS) throw new XlsxRowLimitError(count, sheetName);
+}
+
 /**
  * 把工作簿写入 xlsx 文件。
+
  *
  * @param {string} filePath 目标绝对路径。
  * @param {{sheets: {name: string, columns: {name: string, width?: number, type?: 'text'|'number'|'date'},
@@ -102,9 +136,7 @@ function normalizeWorkbook(workbook) {
     const columns = rawColumns.map((column, columnIndex) => normalizeColumn(column, name, columnIndex));
 
     const rawRows = Array.isArray(sheet.rows) ? sheet.rows : [];
-    if (rawRows.length + 1 > MAX_SHEET_ROWS) {
-      throw new Error(`工作表「${name}」的数据行数 ${rawRows.length} 超过 Excel 上限（含表头 ${MAX_SHEET_ROWS} 行）`);
-    }
+    if (rawRows.length + 1 > MAX_SHEET_ROWS) throw new XlsxRowLimitError(rawRows.length, name);
     const rows = rawRows.map((row, rowIndex) => normalizeRow(row, columns.length, name, rowIndex));
 
     return {name, columns, rows};

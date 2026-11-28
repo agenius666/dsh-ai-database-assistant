@@ -12,3 +12,4 @@ coverage/
 *.local
 *.tgz
 .npmrc
+.work/

@@ -137,9 +137,14 @@ async function loadDatabaseDataset(request) {
   let consistency = null;
   const orderColumns = dataset.orderBy ?? [];
 
-  // MySQL: one statement, streamed. This is the only path that gives a
-  // consistent read view across the whole result (see src/db/stream.js).
-  if (dialect === 'mysql' && typeof runner.streamRead === 'function' && runner.streamRead !== undefined) {
+  // Prefer the adapter's single-statement stream whenever it supports one.
+  // MySQL CLI/native, native SQLite, and (phase 4) native PostgreSQL all use
+  // this path so the dataset sees one query snapshot instead of LIMIT/OFFSET
+  // re-queries. PostgreSQL CLI keeps its existing paged path.
+  const canStream = typeof runner.streamable === 'function'
+    ? runner.streamable(source)
+    : (dialect === 'mysql' && typeof runner.streamRead === 'function');
+  if (canStream && typeof runner.streamRead === 'function') {
     const sql = dataset.kind === 'sql' ? dataset.sql : streamTableSql(dialect, dataset, orderColumns);
     const streamed = await runner.streamRead(source, {
       sql,
@@ -192,7 +197,7 @@ async function loadDatabaseDataset(request) {
       statements,
       warnings,
       orderStable: orderColumns.length > 0,
-      readEngine: 'mysql-stream',
+      readEngine: dialect === 'mysql' ? 'mysql-stream' : `${dialect}-stream`,
       consistency,
     };
   }
@@ -288,14 +293,16 @@ async function loadDatabaseDataset(request) {
     statements,
     warnings,
     orderStable,
+    readEngine: `${dialect}-paged`,
   };
 }
 
 /**
- * Build the single SELECT used by the streaming MySQL path.
+ * Build the single SELECT used by the streaming path (MySQL/PostgreSQL native, SQLite native).
  *
- * No OFFSET: one statement keeps InnoDB's statement-level read view, so a
- * concurrent delete cannot shift a later page. The reader still caps rows.
+ * No OFFSET: one statement keeps the adapter's declared read view (for
+ * example InnoDB statement snapshot or a PostgreSQL cursor snapshot), so a
+ * concurrent write cannot shift a later page. The reader still caps rows.
  *
  * @param {string} dialect dialect.
  * @param {object} dataset dataset spec.

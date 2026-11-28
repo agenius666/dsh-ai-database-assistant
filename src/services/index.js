@@ -38,11 +38,11 @@ import {TEMPLATES, TEMPLATE_BY_ID} from './templates.js';
 export function createAssistantService(options) {
   const {store, runner, logger} = options;
   const config = options.config ?? {};
-  const projects = new ProjectService({store, runner, logger});
+  const projects = new ProjectService({store, runner, logger, nativeDrivers: config.nativeDrivers});
   const rules = new RuleService({store, requireProject: (projectId) => projects.requireProject(projectId)});
   const drafts = new DraftService({store, projects, runner, logger});
   const plans = new PlanService({store, rules, projects, logger});
-  const assistant = new AssistantService({store, projects, runner, logger, config});
+  const assistant = new AssistantService({store, projects, runner, logger, config, xlsxWriter: options.xlsxWriter});
   const tasks = new TaskService({
     store,
     rules,
@@ -80,6 +80,7 @@ export function createAssistantService(options) {
         plans: await plans.list(),
         assistant: {outputDir: null, suggestedOutputDir: await assistant.suggestOutputDir(), results: []},
         dialects: projects.dialectMenu(),
+        driverCapabilities: await projects.driverCapabilities(),
         reviewLabels: REVIEW_STATUS_LABELS,
         runLabels: RUN_STATUS_LABELS,
       };
@@ -108,6 +109,7 @@ export function createAssistantService(options) {
         results: await assistant.listResults(project.id, {limit: 10}),
       },
       dialects: projects.dialectMenu(),
+      driverCapabilities: await projects.driverCapabilities(),
       reviewLabels: REVIEW_STATUS_LABELS,
       runLabels: RUN_STATUS_LABELS,
     };

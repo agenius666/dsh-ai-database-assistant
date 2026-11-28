@@ -8,17 +8,28 @@ AI Database Assistant is a database analysis plugin for DeepSeek Harness (DSH). 
 
 The plugin supports **MySQL, PostgreSQL, SQL Server, Oracle, and SQLite**.
 
-> **Current version:** 1.0.4  
+> **Current version:** 1.2.0
 > **Supported platforms:** Windows and macOS  
 > **Runtime:** DeepSeek Harness (DSH)  
 > **Node.js:** 22 or later  
-> **Database access:** Read-only queries; database write operations are not supported.
+> **Database access:** Read-only queries; the plugin does not provide database write operations.
 
 This project is a DSH plugin, not a standalone database client. Linux is not currently an officially supported platform.
 
 ---
 
 ## Key Features
+
+### Unified, Security-First Connection UI
+
+The four network databases share one connection workflow: **Basic → Driver & protocol → SSL/TLS → SSH tunnel → Advanced → Actions**; SQLite uses the same form without the SSL/TLS and SSH-tunnel sections. Common fields stay visible; advanced and security settings are collapsible with a live summary. Defaults differ by engine: with their built-in drivers, new MySQL, PostgreSQL, and SQL Server connections use TLS with full server-identity verification (`verify-identity`); new Oracle Thin connections default to TCPS `required`, which is encryption without server-identity verification; SQLite opens a local database file read-only and uses no TLS. Historical connections are never migrated, and every certificate/fingerprint error fails closed.
+
+- Separate **Test connection** and **Save connection** actions; testing a draft writes no source, status, or credential.
+- Oracle Service Name / SID / TNS Alias / custom descriptor are separate modes; the built-in Thin driver is the default for new Oracle connections and supports plain TCP and TCPS. TCPS `verify-dn` requires both a trust root (a Wallet directory or the literal `SYSTEM` for the OS trust store) and the expected server DN; TCPS combined with a TNS alias or an SSH tunnel is refused; 2484 is the conventional TCPS port and the plugin never changes the port for you. Oracle 11.2 and older must use SQL*Plus.
+- SQL Server named instances (`instanceName`, without a fixed port), SQL login, custom CA, `serverName`, and the `sqlcmd` compatibility mode are exposed honestly; Windows integrated authentication is unavailable because the driver has no SSPI path, so only SQL authentication is supported.
+- Per-connection connect and query timeouts, whitelisted custom parameters, native directory pickers and an in-app file browser, staged diagnostics (config, DNS, TCP, SSH, TLS, authentication, version), and 16 error categories.
+- Ten UI languages; responsive two-column/one-column layout; light/dark themes.
+
 
 ### Natural-Language Queries
 
@@ -47,6 +58,10 @@ Each final query can be saved as an individual result. You can review:
 - Result completeness status
 
 Historical query results remain available within the project for subsequent analysis and review.
+
+### AI-Assisted Data Comparison
+
+AI can generate read-only SQL to analyze and compare data across tables. This is **AI-assisted read-only SQL analysis and comparison**; there is no separate reconciliation task, rule editor or difference report.
 
 ### XLSX, CSV, and SQL Export
 
@@ -83,14 +98,24 @@ The plugin follows the language settings of DSH and provides an interface in **1
 
 The plugin provides read-only SQL validation and query resource limits, including:
 
-- Restrictions on SQL statements that modify data
-- Query execution time limits
+- Single-statement, read-only SQL: writes, DDL, stored procedures, `INTO OUTFILE`, and multiple statements are rejected
+- A configurable query timeout (`queryTimeoutMs`, default 30 seconds)
 - Result row count and output size limits
 - Detection of incomplete or truncated results
 - Prevention of exports from incomplete results
 - Restrictions on file exports to user-authorized directories
 
+**A running query cannot be cancelled by the user.** There is no cancel button and no cancel API; a query stops at the configured query timeout or when a row or byte limit is reached.
+
 **Always use a dedicated database account with the minimum necessary read-only permissions.** Application-level SQL validation is not a substitute for database-enforced permissions.
+
+### SSH Tunnels and TLS Connections
+
+- **SSH tunnels for MySQL, PostgreSQL, SQL Server, and Oracle** — built on the bundled `ssh2` driver, with mandatory SSH host-key fingerprint verification, credential-store references for SSH passwords and private-key passphrases, and local forwarding on `127.0.0.1`. Oracle Thin TCPS through the tunnel is refused; MySQL, PostgreSQL, and SQL Server CLI modes with strict identity verification are refused through the tunnel as well, while their native drivers keep the real server name and are supported.
+- **TLS modes with CA and client certificates** — MySQL and PostgreSQL offer `disabled`, `required` (encryption only), `verify-ca`, and `verify-identity`; SQL Server offers `disabled`, `required`, and `verify-identity` and refuses chain-only `verify-ca`; Oracle Thin offers plain TCP, TCPS `required` (encryption only), and TCPS `verify-dn` (encryption plus server DN). Custom CA files are supported for MySQL, PostgreSQL, and SQL Server, and the MySQL and PostgreSQL built-in drivers also accept client certificates and encrypted private keys.
+- **SQL Server CA and identity verification** — custom CA plus `serverName` identity checks; certificate-chain-only verification is not offered by the driver and is refused rather than downgraded.
+- **Secure defaults for new connections** — when using their built-in drivers, new MySQL, PostgreSQL, and SQL Server connections default to full server-identity verification; new Oracle Thin connections default to TCPS `required` (encryption only, without identity verification). Existing connections keep their saved settings and are never migrated or silently rewritten.
+- **Oracle compatibility paths** — Oracle Thin is the default for new Oracle connections and supports plain TCP, TCPS `required`, and TCPS `verify-dn`. Oracle 11.2 and older must use SQL*Plus: Thin rejects it with NJS-138, the UI explains why and offers an explicit switch, and nothing changes automatically. Existing connections without a stored driver choice keep SQL*Plus. TCPS `verify-dn` needs both a trust root (Wallet or `SYSTEM`) and the server DN; TCPS with a TNS alias or an SSH tunnel is refused; 2484 is conventional and the plugin never changes the port.
 
 ---
 
@@ -117,7 +142,7 @@ If you create an AI Database Assistant conversation manually, select the relevan
 |---|---|
 | Operations analysis | Analyze business metrics by month, region, or channel |
 | Financial analysis | Summarize revenue, costs, expenses, and transaction details |
-| Data reconciliation | Compare records across database tables or systems |
+| Data comparison | Compare records across database tables with AI-generated read-only SQL |
 | IT auditing | Examine account permissions, operation logs, and anomalies |
 | Troubleshooting | Analyze task execution states, error logs, and failures |
 | Data exploration | Understand the structure and contents of unfamiliar databases |
@@ -149,7 +174,7 @@ Once installed, **AI Database Assistant** appears in the left sidebar and become
 npm install @agenius/dsh-ai-database-assistant
 ```
 
-This command installs the npm package and its runtime dependencies, including the `tedious` driver used for SQL Server.
+This command installs the npm package and its five direct runtime dependencies: `mysql2` (MySQL), `pg` (PostgreSQL), `oracledb` (Oracle Thin), `ssh2` (SSH tunnels), and `tedious` (SQL Server). A missing runtime dependency prevents the corresponding built-in driver from loading, not only the SQL Server driver.
 
 **Installing the package with npm does not automatically register it as a DSH plugin.** You must still add and enable the plugin through the DSH plugin management interface.
 
@@ -170,7 +195,7 @@ npm install --omit=dev
 
 Then select the local directory through **Plugins → Add plugin** and enable the plugin.
 
-**Note:** Source ZIP archives do not include `node_modules`. Missing runtime dependencies may prevent database drivers from loading, including the `tedious` driver required for SQL Server.
+**Note:** Source ZIP archives do not include `node_modules`. A missing runtime dependency prevents the corresponding built-in driver from loading: `mysql2` for MySQL, `pg` for PostgreSQL, `oracledb` for Oracle Thin, `ssh2` for SSH tunnels, and `tedious` for SQL Server.
 
 For more information, see the [Installation Guide](docs/INSTALL.md).
 
@@ -182,29 +207,29 @@ For more information, see the [Installation Guide](docs/INSTALL.md).
 |---|---|
 | Operating system | Windows or macOS |
 | DSH version | 0.2.2-rc.1 or later |
-| Node.js | 22 or later |
+| Node.js | 22 or later (the built-in SQLite reader requires 24 or later) |
 | Database connectivity | Access to the target database with appropriate read permissions |
-| External clients | Required according to the selected database engine |
+| External clients | Only for the compatibility mode, and for SQLite on Node.js 22 |
 
-In verified Windows and macOS DSH Host environments, Node.js version 24.21.0 was available, typically without requiring a separate installation.
+The plugin runs inside the DSH host process, so the effective Node.js version is the one your DSH installation provides; a separate Node.js installation is normally unnecessary.
 
 ### Supported Databases
 
-| Database | Connection Method | Default Port | Query Restrictions |
-|---|---|---|---|
-| MySQL | `mysql` command-line client | 3306 | Session read-only mode |
-| PostgreSQL | `psql` command-line client | 5432 | Read-only transactions |
-| SQL Server | Built-in `tedious` native TDS driver | 1433 | Read-only SQL validation |
-| Oracle | `sqlplus` command-line client | 1521 | SQL and client-command validation |
-| SQLite | `sqlite3` command-line client | — | Read-only opening and statement validation |
+| Database | New connections default to | Compatibility mode | Default Port | Query Restrictions |
+|---|---|---|---|---|
+| MySQL | Built-in `mysql2` 3.24.6 driver | `mysql` client | 3306 | Session read-only mode |
+| PostgreSQL | Built-in `pg` 8.23.1 driver | `psql` client | 5432 | Read-only transactions |
+| SQL Server | Built-in `tedious` 20.3.9 native TDS driver | `sqlcmd` client | 1433 | Read-only SQL validation |
+| Oracle | Built-in `oracledb` 26.0.0 **Thin** driver | `sqlplus` client (required for Oracle 11.2 and older) | 1521 (TCPS conventionally 2484) | Read-only SQL validation |
+| SQLite | Built-in `node:sqlite` reader (requires Node.js 24+) | `sqlite3` client | — (local file) | Read-only file opening and statement validation |
 
-**SQL Server does not require `sqlcmd`.** The plugin uses the `tedious@20.3.9` runtime dependency for native TDS connections.
+Built-in drivers are the default for new connections; existing connections are never migrated, and an explicit native choice is never silently rewritten. A built-in driver is offered only when the current runtime and its installed dependency really provide it; otherwise a new connection defaults to the compatibility mode and the UI states the exact reason. An administrator can still disable a built-in driver per dialect (`nativeDrivers`). The built-in SQLite reader requires Node.js 24+; on Node.js 22, use the `sqlite3` compatibility mode. Oracle 11.2 and older must use SQL*Plus because node-oracledb Thin does not support those server generations (NJS-138).
 
-MySQL, PostgreSQL, Oracle, and SQLite require their corresponding command-line clients. These clients must be executable from the system PATH or explicitly configured using the full executable path in the data source settings.
+Only compatibility modes require the corresponding command-line client. Clients must be executable from the system PATH or explicitly configured with the full executable path in the data source settings.
 
-Windows may not include `sqlite3` by default. Install the SQLite command-line client before using SQLite connections.
+The default SQLite path needs no `sqlite3` executable: the built-in reader opens the database file directly and requires Node.js 24+. Install the SQLite command-line client only when using the `sqlite3` compatibility mode (including all SQLite connections on Node.js 22). On Windows, the client may not be present by default; configure the full path to `sqlite3.exe` if it is not on `PATH`.
 
-For databases using older MySQL authentication plugins, a newer MySQL client may return `ERROR 2059`. Consider using a compatible client version, such as MySQL 8.4, and review the database account's authentication settings.
+`ERROR 2059` can only occur in the `mysql` command-line compatibility mode when the client lacks an authentication plugin required by the server. The built-in `mysql2` driver supports `mysql_native_password` accounts without a client plugin. If the compatibility mode reports `ERROR 2059`, use a compatible client version (for example MySQL 8.4) or review the account's authentication settings.
 
 For connection requirements and known limitations, see [Database Support](docs/DATABASES.md).
 
@@ -226,13 +251,13 @@ Select the database engine and enter the required connection details, such as:
 - Database name
 - Username
 - Password or DSH credential reference
-- Client executable path, when required
+- Client executable path, only for compatibility mode
 
 ### 3. Test the Connection
 
-Click **Save and Test**.
+After filling in the connection details, you can click **Test connection** for an immediate check. It uses only the values currently in the form (including a password or SSH secret you have not saved) and writes nothing: no connection, status, or credential.
 
-A data source can be used for queries only after its connection test succeeds.
+Click **Save connection** to store the configuration. Saving stores configuration only and does not verify the connection, so a newly saved connection shows as **not tested**. Run the connection test on the saved connection; once its status is **available**, you can use the data source for queries. Changing the configuration invalidates the previous successful test.
 
 ### 4. Configure an Export Directory
 
@@ -250,9 +275,11 @@ Or:
 
 > Find employees who have left the company but still have active system accounts.
 
-You can also request data reconciliation:
+You can also ask AI to compare two tables with read-only SQL:
 
 > Compare employee IDs in these two tables and list records that exist in only one table.
+
+This is AI-assisted read-only SQL analysis and comparison; the plugin does not provide a separate reconciliation task, rule editor or difference report.
 
 AI uses accessible database schema information to construct queries and may ask for clarification when business definitions are ambiguous.
 
@@ -301,8 +328,7 @@ Unlike XLSX and CSV, SQL exports do not contain the complete result dataset.
 
 ### Export Restrictions
 
-- Existing files with the same name are not overwritten by default.
-- Overwriting an existing file requires explicit confirmation.
+- Existing files are never overwritten: when a name is already taken, a timestamp suffix is added to the new file name.
 - Incomplete or truncated results cannot be exported.
 - Data snapshots that have been cleaned up cannot be exported again.
 - Files can only be written to authorized export directories.
@@ -343,7 +369,7 @@ Although the plugin restricts SQL execution, AI-generated analysis should still 
 
 The plugin limits query duration, result row counts, and output size. Results exceeding these limits are marked as incomplete and cannot be exported as complete datasets.
 
-Export directories are subject to path and file-operation restrictions. Existing files are not overwritten by default.
+Export directories are subject to path and file-operation restrictions. Existing files are never overwritten: when a name is already taken, a timestamp suffix is added to the new file name.
 
 ---
 
@@ -351,17 +377,17 @@ Export directories are subject to path and file-operation restrictions. Existing
 
 ### What should I do if a connection test fails?
 
-Check the database client, network connectivity, host and port, credentials, and the account's read permissions.
+Check the built-in driver's installed runtime dependency (or the compatibility-mode client), network connectivity, host and port, credentials, and the account's read permissions.
 
 Saving a connection configuration does not mean the connection has succeeded. The connection test must complete successfully before querying.
 
 ### Why does the plugin say the database is not connected?
 
-Open the current project's data source settings and click **Save and Test**. Run the query after the test succeeds.
+Open the current project's data source settings and run the connection test on the saved connection. If the connection has not been saved yet, click **Save connection** first. The query can run after the test succeeds and the connection status is **available**.
 
 ### Why is my result marked as incomplete?
 
-The query may have exceeded row count or output size limits, or the database client's output may have been truncated.
+The query may have exceeded row count or output size limits, or (in compatibility mode) the database client's output may have been truncated.
 
 Try narrowing the query range, adding filters, or aggregating the data before retrieving detailed records.
 
@@ -378,7 +404,7 @@ Common reasons include:
 
 No.
 
-SQL Server connections use the built-in `tedious` native TDS driver. Query results distinguish NULL from empty strings and preserve high-precision DECIMAL values.
+SQL Server connections use the built-in `tedious` native TDS driver. Named instances are supported through `instanceName` (without a fixed port). Only SQL authentication is available; Windows integrated authentication is not supported because the driver has no SSPI path. Query results distinguish NULL from empty strings and preserve high-precision DECIMAL values.
 
 ### Can the plugin modify database records?
 
@@ -390,15 +416,21 @@ Always use a read-only database account rather than relying solely on applicatio
 
 ### What if an Oracle password contains special characters?
 
-The plugin handles special characters according to SQL*Plus connection rules, including `@`, `/`, spaces, and quotation marks.
+In the SQL*Plus compatibility path the plugin quotes the Oracle password for you, including `@`, `/`, spaces and quotation marks, so you do not need to escape it yourself. The built-in Thin driver receives the password as a separate credential field.
 
-If the connection still fails, verify network connectivity and authentication using the same account directly through `sqlplus`.
+If the connection still fails, verify network connectivity and authentication using the same account (for example through `sqlplus` when using the compatibility path).
 
 ### What if SQLite reports that sqlite3 is missing?
 
-Install the SQLite command-line client and confirm that `sqlite3` can be executed.
+The built-in SQLite reader needs only the database file and requires Node.js 24+; it does not use the `sqlite3` command-line client. If you are using the `sqlite3` compatibility mode and the executable is missing, install the SQLite command-line client and confirm that `sqlite3` can be executed.
 
-On Windows, you can configure the full path to `sqlite3.exe` in the data source settings.
+On Windows, configure the full path to `sqlite3.exe` in the data source settings if it is not on `PATH`.
+
+### Does the plugin provide a data reconciliation workbench?
+
+No.
+
+The plugin supports AI-assisted read-only SQL analysis and comparison; there is no separate reconciliation task, rule editor, mapping editor, evidence-pack tab or difference report.
 
 ### Does uninstalling the plugin delete existing projects?
 
@@ -416,13 +448,26 @@ For complete cleanup, first back up and inspect the corresponding data directory
 
 ---
 
+## Known Limitations
+
+- **No user-initiated query cancel.** A query stops only at `queryTimeoutMs` (default 30 s) or at the row/byte ceiling.
+- **No separate reconciliation, mapping or rule workbench.** The plugin provides AI-assisted read-only SQL analysis and comparison only.
+- **Host diagnostic body text stays Simplified Chinese.** The plugin's own UI, tooltips, buttons and error titles are translated into all ten supported languages, but the check-item names, reasons and raw error bodies that the **DSH Host diagnostics layer** renders inside the test panel remain Simplified Chinese. Those strings belong to the Host layer rather than this plugin's translation table; the limitation is disclosed here and it does not affect connecting or querying.
+- **Results are capped at 8 MiB by default** (`maxResultBytes`, accepted range 1 MiB–256 MiB). The byte ceiling can bind before the 200,000-row cap, and an incomplete result cannot be exported as complete.
+- **Fingerprint acquisition authenticates to an unpinned host once.** A saved fingerprint is verified before authentication on every path; with no saved fingerprint the first probe has to authenticate before the key can be read, and that probe is reported as unverified.
+- **The in-app file browser depends on a host capability.** When the DSH Desktop build exposes only the native directory picker, the **Browse** button on a file field explains that in-app browsing is unavailable and asks for a manual absolute path instead of leaving a control that cannot work. Directory fields keep using the native picker.
+
+The full per-engine limitation table is in [Database Support](docs/DATABASES.md).
+
+---
+
 ## Project Documentation
 
 | Document | Description |
 |---|---|
 | [Installation Guide](docs/INSTALL.md) | Installation, upgrades, uninstallation, rollback, and troubleshooting |
 | [User Guide](docs/USAGE.md) | Project management, natural-language queries, and result exports |
-| [Database Support](docs/DATABASES.md) | Database connections, client dependencies, permissions, and limitations |
+| [Database Support](docs/DATABASES.md) | Database connections, built-in drivers and compatibility modes, permissions, and limitations |
 | [Plugin Details](docs/DETAIL.md) | Plugin overview and functionality |
 | [Changelog](CHANGELOG.md) | Features, fixes, and updates in official releases |
 | [Security Policy](SECURITY.md) | Security guidance and private vulnerability reporting |

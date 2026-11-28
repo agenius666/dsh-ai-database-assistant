@@ -1,5 +1,7 @@
 import {existsSync} from 'node:fs';
 
+import {oracleCliTarget} from './oracle-connect.js';
+
 /**
  * Database dialect descriptors for the read-only analysis path.
  *
@@ -189,6 +191,15 @@ function portOf(connection) {
 export function buildTemplate(connection, options) {
   const dialect = connection.dialect;
   const user = connection.user ?? DIALECTS[dialect]?.defaultUser ?? '';
+  // A CLI client can only connect to the SSH tunnel's local endpoint. The
+  // tunnel's TLS identity rules are enforced earlier: CLI transports that
+  // cannot verify the real host name are rejected instead of downgrading TLS.
+  const tcpHost = connection.sshTunnelActive === true
+    ? (connection.sshTunnelLocalHost ?? '127.0.0.1')
+    : connection.host;
+  const tcpPort = connection.sshTunnelActive === true && Number.isInteger(connection.sshTunnelLocalPort)
+    ? connection.sshTunnelLocalPort
+    : portOf(connection);
   switch (dialect) {
     case 'sqlite': {
       if (typeof connection.file !== 'string' || connection.file.trim() === '') {
@@ -204,6 +215,9 @@ export function buildTemplate(connection, options) {
       };
     }
     case 'mysql': {
+      // The mysql CLI has no verified switch for `timezone`/`appName`; those
+      // whitelisted parameters are applied only by the native mysql2 adapter
+      // (like the native TLS fields, the value stays dormant for the CLI).
       return {
         argv: [
           // Do not let ~/.my.cnf inject init-command / init-file statements
@@ -220,8 +234,8 @@ export function buildTemplate(connection, options) {
           '--xml',
           '--default-character-set=utf8mb4',
           '--connect-timeout=10',
-          ...(connection.host ? ['--host', String(connection.host)] : []),
-          ...(portOf(connection) > 0 ? ['--port', String(portOf(connection))] : []),
+          ...(tcpHost ? ['--host', String(tcpHost)] : []),
+          ...(tcpPort > 0 ? ['--port', String(tcpPort)] : []),
           ...(user ? ['--user', user] : []),
           ...(connection.database ? ['--database', String(connection.database)] : []),
         ],
@@ -231,6 +245,19 @@ export function buildTemplate(connection, options) {
       };
     }
     case 'postgres': {
+      // libpq can separate the TCP address from the certificate/SNI name:
+      // keep `-h` as the real database host and set PGHOSTADDR to the tunnel's
+      // local endpoint. A bare `-h 127.0.0.1` loses the SNI name (Neon rejects
+      // such a connection) and would verify the wrong certificate identity.
+      const psqlHost = connection.sshTunnelActive === true ? connection.host : tcpHost;
+      // `application_name` is the only verified custom parameter mapping for
+      // psql: libpq reads PGAPPNAME (documented) and sends it in the startup
+      // packet. Other native-only parameters are not applicable to the CLI.
+      const customParams = connection.customParams;
+      const applicationName = customParams !== null && typeof customParams === 'object' && !Array.isArray(customParams)
+        && typeof customParams.application_name === 'string' && customParams.application_name.trim() !== ''
+        ? customParams.application_name.trim()
+        : undefined;
       return {
         argv: [
           '--csv',
@@ -240,12 +267,17 @@ export function buildTemplate(connection, options) {
           'ON_ERROR_STOP=1',
           '-P',
           `null=${PG_NULL_TOKEN}`,
-          ...(connection.host ? ['-h', String(connection.host)] : []),
-          ...(portOf(connection) > 0 ? ['-p', String(portOf(connection))] : []),
+          ...(psqlHost ? ['-h', String(psqlHost)] : []),
+          ...(tcpPort > 0 ? ['-p', String(tcpPort)] : []),
           ...(user ? ['-U', user] : []),
           ...(connection.database ? ['-d', String(connection.database)] : []),
         ],
-        env: {},
+        env: {
+          ...(connection.sshTunnelActive === true
+            ? {PGHOSTADDR: connection.sshTunnelLocalHost ?? '127.0.0.1'}
+            : {}),
+          ...(applicationName === undefined ? {} : {PGAPPNAME: applicationName}),
+        },
         stdinPrefix: '',
         passwordChannel: 'PGPASSWORD',
       };
@@ -260,6 +292,26 @@ export function buildTemplate(connection, options) {
           ? `${process.env.DYLD_LIBRARY_PATH}:/opt/homebrew/opt/openssl@3/lib`
           : '/opt/homebrew/opt/openssl@3/lib';
       }
+      // sqlcmd has no app-name switch, so the whitelisted `appName` parameter
+      // is dormant for the CLI transport (the native tedious adapter applies
+      // it). Keeping the value in the source means switching back to native
+      // does not lose it.
+      const instance = typeof connection.sqlserverInstance === 'string' && connection.sqlserverInstance.trim() !== ''
+        ? connection.sqlserverInstance.trim()
+        : undefined;
+      if (instance !== undefined && !/^[A-Za-z0-9_.$-]+$/.test(instance)) {
+        throw new Error('SQL Server 命名实例包含不支持的字符。');
+      }
+      if (instance !== undefined && connection.sshTunnelActive === true) {
+        // SQL Browser resolution uses UDP 1434, which the TCP tunnel does not
+        // forward; a local `host\instance` would always fail.
+        throw new Error('SQL Server 命名实例依赖 SQL Browser（UDP 1434）解析，无法经 SSH 隧道转发；请改用固定端口，或在隧道远端直接指定实例的实际端口。');
+      }
+      // A named instance is addressed as `server\\instance` and must not carry
+      // a port; a normal connection keeps `server,port`.
+      const server = instance !== undefined
+        ? `${tcpHost ?? '127.0.0.1'}\\${instance}`
+        : `${tcpHost ?? '127.0.0.1'}${tcpPort > 0 ? `,${tcpPort}` : ''}`;
       return {
         argv: [
           '-b',
@@ -272,7 +324,7 @@ export function buildTemplate(connection, options) {
           SQLSERVER_SEPARATOR,
           ...(connection.trustServerCertificate === true ? ['-C'] : []),
           '-S',
-          `${connection.host ?? '127.0.0.1'}${portOf(connection) > 0 ? `,${portOf(connection)}` : ''}`,
+          server,
           ...(user ? ['-U', user] : []),
           ...(connection.database ? ['-d', String(connection.database)] : []),
         ],
@@ -282,29 +334,34 @@ export function buildTemplate(connection, options) {
       };
     }
     case 'oracle': {
-      const service = connection.serviceName ?? connection.database ?? '';
-      const target = `${connection.host ?? '127.0.0.1'}:${portOf(connection)}/${service}`;
+      const target = oracleCliTarget(connection);
       return {
         argv: ['-S', '/nolog'],
-        env: {},
+        env: {
+          ...target.env,
+          NLS_LANG: 'AMERICAN_AMERICA.AL32UTF8',
+          NLS_DATE_FORMAT: 'YYYY-MM-DD HH24:MI:SS',
+          NLS_TIMESTAMP_FORMAT: 'YYYY-MM-DD HH24:MI:SS.FF6',
+        },
         // SQL*Plus CSV markup preserves headers, quoting and NULL-vs-empty
         // (NULL is an unquoted empty field; '' is quoted). The older
         // PAGESIZE/COLSEP text mode truncates expression headers to one char.
         stdinPrefix:
           'SET MARKUP CSV ON DELIMITER \'|\' QUOTE ON\n' +
+          // SQL*Plus fetches 15 rows per round trip by default. On a 65 ms link
+          // that is ~4 ms per row: 20,000 rows took 87 s and 50,000 rows hit a
+          // 180 s timeout. ARRAYSIZE 5000 (the maximum) cuts the round trips by
+          // more than 300x without changing the result.
+          'SET ARRAYSIZE 5000\n' +
           'SET FEEDBACK OFF\nSET NULL \'\'\nSET NUMWIDTH 50\n' +
           // &name would be substituted by SQL*Plus (possibly consuming the
           // next input line); force literal ampersands.
           'SET DEFINE OFF\n' +
           'WHENEVER SQLERROR EXIT FAILURE\n',
-        env: {
-          NLS_LANG: 'AMERICAN_AMERICA.AL32UTF8',
-          NLS_DATE_FORMAT: 'YYYY-MM-DD HH24:MI:SS',
-          NLS_TIMESTAMP_FORMAT: 'YYYY-MM-DD HH24:MI:SS.FF6',
-        },
         passwordChannel: 'stdin',
-        connectTarget: target,
+        connectTarget: target.connectTarget,
         connectUser: user,
+        connectType: target.connectType,
       };
     }
     default:
@@ -809,7 +866,12 @@ export function listSchemasSql(dialect) {
     case 'sqlserver':
       return 'SELECT name FROM sys.schemas ORDER BY name';
     case 'oracle':
-      return 'SELECT username FROM all_users ORDER BY username';
+      // Shared/CDB databases can have far more users than the runner's schema
+      // row cap. Put the session's current schema first so the connection's
+      // default analysis scope is always present even when the list is capped
+      // (an Oracle SMB/shared schema has no tables in `all_users` ordering
+      // guarantees and may sort beyond the first 500 users).
+      return 'SELECT username FROM all_users ORDER BY CASE WHEN username = SYS_CONTEXT(\'USERENV\',\'CURRENT_SCHEMA\') THEN 0 ELSE 1 END, username';
     default:
       throw new Error(`数据库类型 ${dialect} 本版未实现。`);
   }
