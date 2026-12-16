@@ -4,9 +4,9 @@
 
 This document describes the database engines supported by AI Database Assistant (DSH Plugin), their connection methods, driver and client dependencies, access permissions, and known limitations.
 
-**Applicable version:** `1.2.0`  
-**Supported platforms:** Windows and macOS  
-**Runtime:** DeepSeek Harness (DSH)  
+**Applicable version:** `1.2.1`
+**Supported platforms:** Windows and macOS\
+**Runtime:** DeepSeek Harness (DSH)\
 **Node.js:** `>= 22`; the built-in SQLite reader requires Node.js `>= 24`
 
 This release officially supports five database engines: **MySQL, PostgreSQL, SQL Server, Oracle, and SQLite**.
@@ -23,7 +23,7 @@ The product scope is **AI-assisted read-only SQL analysis and comparison; no sep
 |---|---|---|---|---|
 | MySQL | Built-in `mysql2` 3.24.6 driver | `mysql` client | 3306 | Read-only session |
 | PostgreSQL | Built-in `pg` 8.23.1 driver | `psql` client | 5432 | Read-only transaction |
-| SQL Server | Built-in `tedious` 20.3.9 native TDS driver | `sqlcmd` client | 1433 | Read-only SQL validation |
+| SQL Server | Built-in `tedious` 20.4.4 native TDS driver | `sqlcmd` client | 1433 | Read-only SQL validation |
 | Oracle | Built-in `oracledb` 26.0.0 Thin driver | `sqlplus` client (required for Oracle 11.2) | 1521 (TCPS conventionally 2484) | SQL and client-command validation |
 | SQLite | Built-in `node:sqlite` reader | `sqlite3` client | — (local file) | Read-only database access and statement validation |
 
@@ -76,7 +76,7 @@ For production databases, a database administrator should assign permissions bas
 |---|---|---|---|
 | MySQL | `mysql2` 3.24.6 | `mysql` / `mysql.exe` | Only for compatibility mode |
 | PostgreSQL | `pg` 8.23.1 | `psql` / `psql.exe` | Only for compatibility mode |
-| SQL Server | `tedious` 20.3.9 | `sqlcmd` / `sqlcmd.exe` | Only for compatibility mode |
+| SQL Server | `tedious` 20.4.4 | `sqlcmd` / `sqlcmd.exe` | Only for compatibility mode |
 | Oracle | `oracledb` 26.0.0 (Thin) | `sqlplus` / `sqlplus.exe` | Only for compatibility mode; required for Oracle 11.2 |
 | SQLite | `node:sqlite` (Node.js 24+) | `sqlite3` / `sqlite3.exe` | Only for compatibility mode; required on Node.js 22 |
 
@@ -190,7 +190,7 @@ For analysis tasks, grant read permissions only to the required schemas and tabl
 
 ### SQL Server
 
-SQL Server connections use the plugin's built-in `tedious` 20.3.9 native TDS driver, one of the plugin’s built-in drivers.
+SQL Server connections use the plugin's built-in `tedious` 20.4.4 native TDS driver, one of the plugin’s built-in drivers.
 
 **The SQL Server command-line tool `sqlcmd` is not required.** It is used only in the command-line compatibility mode.
 

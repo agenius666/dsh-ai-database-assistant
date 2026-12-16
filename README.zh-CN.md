@@ -8,10 +8,10 @@ AI 数据库助手是一款基于 DeepSeek Harness（DSH）的数据库分析插
 
 支持 **MySQL、PostgreSQL、SQL Server、Oracle、SQLite** 五类数据库。
 
-> **当前版本：** 1.2.0
-> **支持平台：** Windows、macOS  
-> **运行环境：** DeepSeek Harness（DSH）  
-> **Node.js：** >= 22  
+> **当前版本：** 1.2.1
+> **支持平台：** Windows、macOS\
+> **运行环境：** DeepSeek Harness（DSH）\
+> **Node.js：** >= 22\
 > **访问方式：** 只读查询，不提供数据库写入功能。
 
 本项目是 DSH 插件，需要在 DeepSeek Harness 中使用，并非独立的数据库客户端。Linux 暂不属于正式支持范围。
@@ -210,7 +210,7 @@ npm install --omit=dev
 |---|---|---|---|---|
 | MySQL | 内置 `mysql2` 3.24.6 驱动 | `mysql` 客户端 | 3306 | 会话只读 |
 | PostgreSQL | 内置 `pg` 8.23.1 驱动 | `psql` 客户端 | 5432 | 只读事务 |
-| SQL Server | 内置 `tedious` 20.3.9 原生 TDS 驱动 | `sqlcmd` 客户端 | 1433 | SQL 只读检查 |
+| SQL Server | 内置 `tedious` 20.4.4 原生 TDS 驱动 | `sqlcmd` 客户端 | 1433 | SQL 只读检查 |
 | Oracle | 内置 `oracledb` 26.0.0 **Thin** 驱动 | `sqlplus` 客户端（Oracle 11.2 及更早版本必须使用） | 1521（TCPS 常用 2484） | 只读 SQL 检查 |
 | SQLite | 内置 `node:sqlite` 读取器（需 Node.js 24+） | `sqlite3` 客户端 | —（本地文件） | 只读打开及语句检查 |
 

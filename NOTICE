@@ -42,7 +42,7 @@ or redistribute the package source.
   MIT License
   Copyright Brian White. All rights reserved.
 
-  tedious 20.3.9
+  tedious 20.4.4
   MIT License
   Copyright (c) 2010-2026 Mike D Pilsbury
 
@@ -70,19 +70,23 @@ Transitive dependencies
 -----------------------
 npm install resolves the full dependency tree. Counting every package entry in
 package-lock.json (lockfileVersion 3) besides the root project, which is
-equivalent to `npm ls --all --parseable` excluding the root line, gives 100
-packages: the five direct runtime dependencies above plus 95 unique transitive
+equivalent to `npm ls --all --parseable` excluding the root line, gives 99
+packages: the five direct runtime dependencies above plus 94 unique transitive
 packages (all package names are unique; no duplicate versions). Counting every
-package except the direct tedious driver gives 99 entries.
+package except the direct tedious driver gives 98 entries.
 
-Among the 95 transitive packages, package metadata declares MIT (81),
-BSD-3-Clause (4), ISC (4), Apache-2.0 (2), 0BSD (1), and Unlicense (1).
-`buildcheck` and `cpu-features` declare no license field in package-lock.json
-but ship an MIT LICENSE file. Separately, `ssh2`, one of the five direct
-dependencies above, declares MIT through its `licenses` array rather than a
-`license` field. Four lockfile entries are optional platform-specific packages
-(`buildcheck`, `cpu-features`, `nan`, `pg-cloudflare`); npm installs them when
-applicable.
+Of the 94 transitive packages, 92 declare a license in package-lock.json:
+MIT (81), BSD-3-Clause (3), ISC (4), Apache-2.0 (2), 0BSD (1), and Unlicense
+(1). The other two, `buildcheck` and `cpu-features`, have no top-level
+`license` field in the lockfile; their installed package manifests declare MIT
+through `licenses` and both ship an MIT LICENSE file. Counting those two at
+their declared MIT license gives all 94 transitive packages: MIT (83),
+BSD-3-Clause (3), ISC (4), Apache-2.0 (2), 0BSD (1), and Unlicense (1).
+Separately, `ssh2`, one of the five direct dependencies above, declares MIT
+through its `licenses` array rather than a `license` field; it is not included
+in the 94 transitive counts. Four lockfile entries are optional platform-specific
+packages (`buildcheck`, `cpu-features`, `nan`, `pg-cloudflare`); npm installs
+them when applicable.
 
 Third-party runtime dependencies are installed through npm and are governed
 by their respective licenses. License information is provided through package

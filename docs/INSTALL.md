@@ -4,7 +4,7 @@
 
 This guide explains how to install, upgrade, uninstall, roll back, and troubleshoot AI Database Assistant (DSH Plugin).
 
-**Applicable version:** `1.2.0`
+**Applicable version:** `1.2.1`
 
 AI Database Assistant runs as a plugin within DeepSeek Harness (DSH). It is not a standalone database client.
 
@@ -31,11 +31,11 @@ It provides AI-assisted read-only SQL analysis and comparison; there is no separ
 |---|---|---|---|
 | MySQL | Built-in `mysql2` 3.24.6 driver | `mysql` | 3306 |
 | PostgreSQL | Built-in `pg` 8.23.1 driver | `psql` | 5432 |
-| SQL Server | Built-in `tedious` 20.3.9 native TDS driver | `sqlcmd` | 1433 |
+| SQL Server | Built-in `tedious` 20.4.4 native TDS driver | `sqlcmd` | 1433 |
 | Oracle | Built-in `oracledb` 26.0.0 Thin driver | `sqlplus` (required for Oracle 11.2) | 1521 (TCPS conventionally 2484) |
 | SQLite | Built-in `node:sqlite` reader | `sqlite3` | — |
 
-The plugin has five runtime dependencies: `mysql2` 3.24.6, `pg` 8.23.1, `oracledb` 26.0.0, `ssh2` 1.17.0 (SSH tunnels), and `tedious` 20.3.9. They are installed together with the plugin, and the built-in drivers need no external executable.
+The plugin has five runtime dependencies: `mysql2` 3.24.6, `pg` 8.23.1, `oracledb` 26.0.0, `ssh2` 1.17.0 (SSH tunnels), and `tedious` 20.4.4. They are installed together with the plugin, and the built-in drivers need no external executable.
 
 External command-line clients are needed **only** for the compatibility mode, and for SQLite on Node.js 22, where the built-in SQLite reader is unavailable because it requires Node.js 24+.
 
@@ -115,7 +115,7 @@ To install the package from the command line, run:
 npm install @agenius/dsh-ai-database-assistant
 ```
 
-npm installs the plugin and its five runtime dependencies: `mysql2` 3.24.6, `pg` 8.23.1, `oracledb` 26.0.0, `ssh2` 1.17.0, and `tedious` 20.3.9.
+npm installs the plugin and its five runtime dependencies: `mysql2` 3.24.6, `pg` 8.23.1, `oracledb` 26.0.0, `ssh2` 1.17.0, and `tedious` 20.4.4.
 
 **Important:** This command installs the npm package only. It does not automatically register the plugin in DSH.
 
@@ -231,6 +231,12 @@ After installation, continue with the [User Guide](USAGE.md).
 ## 4. Upgrading the Plugin
 
 Upgrading to a new stable release through DSH's plugin management feature is recommended.
+
+### V1.2.1 Host compatibility
+
+- On current DSH Hosts, the workbench uses the Peer admitted by WebServer; on older Hosts, it retains the legacy `connection.requestRejection` fallback. Every workbench route explicitly requires authentication and fails closed when neither mechanism is available.
+- Existing projects, saved connections and query results need no migration. The update does not change SQL read-only enforcement or the Windows/macOS path rules.
+- SQL Server uses `tedious` 20.4.4, which includes the GHSA-2mw9-3rwf-qwcg security fix. Keep the lockfile-aligned dependency when installing from source.
 
 ### Before Upgrading
 

@@ -1,9 +1,8 @@
 /**
  * Public-source verification for the published snapshot.
  *
- * Checks install/entry/syntax/packaging prerequisites only. The full regression
- * suite lives in the private development repository and is not part of this
- * public source tree.
+ * Checks install/entry/syntax/packaging prerequisites and the public regression
+ * suite layout without performing an npm packaging operation.
  */
 import {existsSync, readdirSync, readFileSync} from 'node:fs';
 import {join} from 'node:path';
@@ -14,7 +13,7 @@ const root = process.cwd();
 // Local-only, gitignored trees are skipped so the same script runs unchanged
 // in a developer checkout and in a clean CI checkout.
 const skip = new Set(['node_modules', '.git', '.work', 'tmp', 'coverage']);
-const EXPECTED_VERSION = '1.2.0';
+const EXPECTED_VERSION = '1.2.1';
 const EXPECTED_ENGINES_NODE = '>=22.0.0';
 const EXPECTED_DSH_ENGINE = '>=0.2.2-rc.1';
 const EXPECTED_DEPENDENCIES = {
@@ -22,7 +21,7 @@ const EXPECTED_DEPENDENCIES = {
   oracledb: '26.0.0',
   pg: '8.23.1',
   ssh2: '1.17.0',
-  tedious: '20.3.9',
+  tedious: '20.4.4',
 };
 const EXPECTED_DOCUMENTATION = [
   'README.md',
@@ -120,16 +119,23 @@ for (const entry of pkg.files ?? []) {
   if (!relative.has(entry)) fail(`files entry missing from tree: ${entry}`);
 }
 
-// 6. The public tree contains exactly the published documentation set and no
-// development-only material.
+// 6. The public tree contains exactly the published documentation set, the
+// complete public regression suite, and its portable runner. Phase-specific
+// scripts and internal acceptance documents are intentionally absent.
 const markdown = [...relative].filter((file) => file.endsWith('.md')).sort();
 const expectedMarkdown = [...EXPECTED_DOCUMENTATION].sort();
 if (markdown.join(',') !== expectedMarkdown.join(',')) {
   fail(`unexpected documentation set:\n  found:    ${markdown.join(', ')}\n  expected: ${expectedMarkdown.join(', ')}`);
 }
-for (const forbidden of ['test/', 'scripts/', '.work/', 'tmp/']) {
+for (const forbidden of ['.work/', 'tmp/']) {
   if ([...relative].some((file) => file.startsWith(forbidden))) fail(`development directory present: ${forbidden}`);
 }
+const publicTests = [...relative].filter((file) => file.startsWith('test/') && file.endsWith('.test.mjs')).sort();
+if (publicTests.length !== 35) fail(`unexpected public test count: ${publicTests.length}`);
+if (!relative.has('test/routes-host.test.mjs')) fail('missing Host admission regression tests');
+const publicScripts = [...relative].filter((file) => file.startsWith('scripts/')).sort();
+if (publicScripts.join(',') !== 'scripts/run-tests.mjs') fail(`unexpected public scripts: ${publicScripts.join(', ')}`);
+if (pkg.scripts?.test !== 'node scripts/run-tests.mjs') fail('unexpected npm test entry');
 
 // 7. Entry points load and agree with the manifest.
 const host = await import(pathToFileURL(join(root, 'index.js')).href);

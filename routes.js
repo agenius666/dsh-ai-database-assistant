@@ -709,7 +709,8 @@ export function apply(ctx) {
           ctx.webServer.register({
             kind: 'exact',
             path: `${ROUTE_PREFIX}/${action}`,
-            handler: (req, res) => serve(ctx, action, handler, req, res),
+            auth: 'required',
+            handler: (req, res, peer) => serve(ctx, action, handler, req, res, peer),
           }),
         );
       }
@@ -730,20 +731,24 @@ export function apply(ctx) {
  * @param {(body: object) => Promise<unknown>} handler business handler.
  * @param {import('node:http').IncomingMessage} req request.
  * @param {import('node:http').ServerResponse} res response.
+ * @param {object|undefined|null} peer peer admitted by the current Host.
  * @returns {Promise<void>} resolves after the response ends.
  */
-async function serve(ctx, action, handler, req, res) {
+async function serve(ctx, action, handler, req, res, peer) {
   try {
-    const connection = ctx.get('connection');
-    // Fail closed: without the Host trust fence every action (including
-    // source.password and project.delete) would be callable by any local page.
-    // The official DSH plugin contract declares `connection`, so a missing
-    // service means the profile is misconfigured, not that requests are trusted.
-    if (connection === undefined || connection === null || typeof connection.requestRejection !== 'function') {
-      sendJson(res, 503, {ok: false, code: 'host-unavailable', message: '宿主连接服务不可用，已拒绝请求。'});
-      return;
+    let rejection;
+    if (peer === undefined || peer === null) {
+      const connection = ctx.get('connection');
+      // Current Hosts admit the route before invoking its handler and pass the
+      // resulting Peer. Older Hosts instead expose requestRejection here. Keep
+      // both paths, and fail closed when neither contract can authenticate the
+      // request: sensitive actions must never become anonymously callable.
+      if (connection === undefined || connection === null || typeof connection.requestRejection !== 'function') {
+        sendJson(res, 503, {ok: false, code: 'host-unavailable', message: '宿主连接服务不可用，已拒绝请求。'});
+        return;
+      }
+      rejection = connection.requestRejection(req);
     }
-    const rejection = connection.requestRejection(req);
     if (typeof rejection === 'number') {
       res.statusCode = rejection;
       res.end();

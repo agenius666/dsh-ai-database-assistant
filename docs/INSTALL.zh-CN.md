@@ -4,7 +4,7 @@
 
 本文介绍 AI 数据库助手（DSH 插件）的安装、升级、卸载、版本回退及常见问题处理方法。
 
-**适用版本：** `1.2.0`
+**适用版本：** `1.2.1`
 
 AI 数据库助手需要安装在 DeepSeek Harness（DSH）中使用，并非独立的数据库客户端。
 
@@ -31,11 +31,11 @@ AI 数据库助手需要安装在 DeepSeek Harness（DSH）中使用，并非独
 |---|---|---|---|
 | MySQL | 内置 `mysql2` 3.24.6 驱动 | `mysql` | 3306 |
 | PostgreSQL | 内置 `pg` 8.23.1 驱动 | `psql` | 5432 |
-| SQL Server | 内置 `tedious` 20.3.9 原生 TDS 驱动 | `sqlcmd` | 1433 |
+| SQL Server | 内置 `tedious` 20.4.4 原生 TDS 驱动 | `sqlcmd` | 1433 |
 | Oracle | 内置 `oracledb` 26.0.0 Thin 驱动 | `sqlplus`（Oracle 11.2 必须使用） | 1521（TCPS 通常 2484） |
 | SQLite | 内置 `node:sqlite` 读取器 | `sqlite3` | — |
 
-插件共有五个运行时依赖：`mysql2` 3.24.6、`pg` 8.23.1、`oracledb` 26.0.0、`ssh2` 1.17.0（SSH 隧道）和 `tedious` 20.3.9。它们随插件一同安装，内置驱动不需要外部可执行程序。
+插件共有五个运行时依赖：`mysql2` 3.24.6、`pg` 8.23.1、`oracledb` 26.0.0、`ssh2` 1.17.0（SSH 隧道）和 `tedious` 20.4.4。它们随插件一同安装，内置驱动不需要外部可执行程序。
 
 外部命令行客户端**仅**用于兼容模式；在 Node.js 22 上使用 SQLite 时也必须使用该模式，因为内置 SQLite 读取器要求 Node.js 24+。
 
@@ -115,7 +115,7 @@ DSH 插件管理器不使用 npm。该方式适用于手动安装、本地开发
 npm install @agenius/dsh-ai-database-assistant
 ```
 
-npm 将安装插件及其五个运行时依赖：`mysql2` 3.24.6、`pg` 8.23.1、`oracledb` 26.0.0、`ssh2` 1.17.0 和 `tedious` 20.3.9。
+npm 将安装插件及其五个运行时依赖：`mysql2` 3.24.6、`pg` 8.23.1、`oracledb` 26.0.0、`ssh2` 1.17.0 和 `tedious` 20.4.4。
 
 **注意：** 此命令仅完成 npm 软件包安装，不代表插件已自动注册到 DSH。
 
@@ -231,6 +231,12 @@ TLS 握手失败、SSH 主机指纹未确认或缺少驱动依赖时，连接测
 ## 4. 升级插件
 
 建议通过 DSH 插件管理功能升级到新的正式版本。
+
+### V1.2.1 宿主兼容性
+
+- 在当前 DSH Host 上，工作台使用 WebServer 已完成准入的 Peer；旧版 Host 则保留 `connection.requestRejection` 回退。所有工作台路由都显式要求鉴权，两种机制都不可用时失败关闭。
+- 现有项目、已保存连接和查询结果无需迁移；SQL 只读保护及 Windows/macOS 路径规则不变。
+- SQL Server 使用包含 GHSA-2mw9-3rwf-qwcg 安全修复的 `tedious` 20.4.4。通过源码安装时应保持锁文件中的依赖版本一致。
 
 ### 升级前准备
 

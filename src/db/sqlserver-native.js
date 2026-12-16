@@ -26,7 +26,7 @@ import {buildSqlServerTls} from './sqlserver-tls.js';
  */
 let exactDecimalInstalled = false;
 /** The only tedious version whose private value-parser shape was verified. */
-export const VERIFIED_TEDIOUS_VERSION = '20.3.9';
+export const VERIFIED_TEDIOUS_VERSION = '20.4.4';
 function installExactDecimalReader() {
   if (exactDecimalInstalled) return;
   const require = createRequire(import.meta.url);
@@ -229,7 +229,7 @@ export function sqlServerValue(value, metadata) {
  * Build the tedious connection config for one source.
  *
  * Named instances are passed as `options.instanceName` with **no port**:
- * tedious 20.3.9 rejects a config that carries both. sqlcmd likewise uses
+ * tedious 20.4.4 rejects a config that carries both. sqlcmd likewise uses
  * `server\\instance` instead of `server,port`.
  *
  * @param {object} connection source connection.
@@ -267,7 +267,7 @@ export function buildSqlServerNativeConfig(connection, request = {}) {
     for (const [key, raw] of Object.entries(customParams)) {
       if (raw === undefined || raw === null || String(raw).trim() === '') continue;
       if (key !== 'appName') {
-        throw new Error(`SQL Server 原生驱动 tedious 20.3.9 无法应用自定义连接参数「${key}」；可用参数：appName。`);
+        throw new Error(`SQL Server 原生驱动 tedious 20.4.4 无法应用自定义连接参数「${key}」；可用参数：appName。`);
       }
       appName = String(raw).trim();
     }

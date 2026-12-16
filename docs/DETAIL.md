@@ -29,7 +29,7 @@ AI-assisted read-only SQL analysis and comparison is supported; there is no sepa
 
 ## Requirements
 
-- **Version:** 1.2.0
+- **Version:** 1.2.1
 - **Platforms:** Windows and macOS
 - **Environment:** DeepSeek Harness (DSH), Node.js >= 22 (the built-in SQLite reader requires Node.js 24+)
 

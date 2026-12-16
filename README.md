@@ -8,10 +8,10 @@ AI Database Assistant is a database analysis plugin for DeepSeek Harness (DSH). 
 
 The plugin supports **MySQL, PostgreSQL, SQL Server, Oracle, and SQLite**.
 
-> **Current version:** 1.2.0
-> **Supported platforms:** Windows and macOS  
-> **Runtime:** DeepSeek Harness (DSH)  
-> **Node.js:** 22 or later  
+> **Current version:** 1.2.1
+> **Supported platforms:** Windows and macOS\
+> **Runtime:** DeepSeek Harness (DSH)\
+> **Node.js:** 22 or later\
 > **Database access:** Read-only queries; the plugin does not provide database write operations.
 
 This project is a DSH plugin, not a standalone database client. Linux is not currently an officially supported platform.
@@ -219,7 +219,7 @@ The plugin runs inside the DSH host process, so the effective Node.js version is
 |---|---|---|---|---|
 | MySQL | Built-in `mysql2` 3.24.6 driver | `mysql` client | 3306 | Session read-only mode |
 | PostgreSQL | Built-in `pg` 8.23.1 driver | `psql` client | 5432 | Read-only transactions |
-| SQL Server | Built-in `tedious` 20.3.9 native TDS driver | `sqlcmd` client | 1433 | Read-only SQL validation |
+| SQL Server | Built-in `tedious` 20.4.4 native TDS driver | `sqlcmd` client | 1433 | Read-only SQL validation |
 | Oracle | Built-in `oracledb` 26.0.0 **Thin** driver | `sqlplus` client (required for Oracle 11.2 and older) | 1521 (TCPS conventionally 2484) | Read-only SQL validation |
 | SQLite | Built-in `node:sqlite` reader (requires Node.js 24+) | `sqlite3` client | — (local file) | Read-only file opening and statement validation |
 
