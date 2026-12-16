@@ -4,6 +4,20 @@
 
 This document records the official releases, feature improvements, compatibility changes, and known limitations of AI Database Assistant (DSH Plugin).
 
+## 1.2.1
+
+> Development and local verification only; this version has not been published to GitHub or npm.
+
+### Changed
+
+- **Delivery settings use the same disclosure as database connections and start collapsed.** The left arrow expands or collapses the card, while the authorized-directory state remains visible in the header. Switching projects restores the collapsed state.
+
+### Fixed
+
+- **Current and older DSH Host admission both work.** Workbench routes explicitly require authentication and accept the Peer admitted by current WebServer versions. Older Hosts retain the `connection.requestRejection` fallback, and requests with neither mechanism still receive HTTP 503 before any sensitive action.
+- **SQL Server dependency security update.** `tedious` is pinned at 20.4.4 to include GHSA-2mw9-3rwf-qwcg. The exact DECIMAL reader and SQL Server contract remain covered by the complete public regression suite.
+- **No query or platform behavior changes.** Apart from the security patch, SQL read-only enforcement, TLS/SSH handling, exports, and Windows/macOS path rules are unchanged.
+
 ## 1.2.0
 
 1.2.0 is the five-database release. Every supported engine now has a built-in driver where the runtime provides it, and one shared, security-first connection workflow, with optional TLS and SSH on top. Read-only querying, result history, and XLSX/CSV/SQL export keep working exactly as before.

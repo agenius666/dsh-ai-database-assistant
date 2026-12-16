@@ -46,6 +46,11 @@ Read-only behaviour is enforced in layers, and every database access passes thro
 - Credential-provider error text is never forwarded to the interface, because it may quote the secret.
 - Plaintext secrets supplied in a source file are rejected rather than silently accepted.
 
+### Workbench Host Admission
+
+- Every workbench route explicitly requires authentication. Current DSH Hosts admit the request through WebServer and pass the resulting Peer to the route handler; older Hosts use the legacy `connection.requestRejection` fallback.
+- If neither admission mechanism is available, the route returns HTTP 503 before project, credential, query, result, or export code runs. The compatibility change does not make sensitive routes anonymous.
+
 ### TLS and SSH
 
 - **TLS modes are explicit and fail closed.** MySQL and PostgreSQL offer `disabled`, `required`, `verify-ca`, and `verify-identity`; SQL Server offers `disabled`, `required`, and `verify-identity` (chain-only verification is deliberately not offered, because the driver has no supported switch for it); Oracle offers `disabled`, `required`, and `verify-dn`. A certificate or identity failure aborts the connection; the plugin never retries the same connection unencrypted.
@@ -70,6 +75,7 @@ Users should:
 - Review generated SQL and AI-assisted analysis for correctness.
 - Ensure that AI model providers and data handling policies meet their security requirements.
 - Keep DeepSeek Harness, database clients, and plugin dependencies updated.
+- V1.2.1 pins `tedious` at 20.4.4 to include the GHSA-2mw9-3rwf-qwcg fix; source installations should keep the lockfile-aligned dependency rather than mixing versions.
 
 Application-level SQL restrictions do not replace database-level access controls. Network exposure of the database servers, database auditing, and account lifecycle management remain the operator's responsibility.
 

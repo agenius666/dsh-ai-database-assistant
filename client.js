@@ -2662,6 +2662,18 @@ window.__ModuleLoader__.load({
       );
     }
 
+    function deliverySettingsCardProps(open, outputDir, onToggle) {
+      return {
+        title: '交付设置',
+        collapsible: true,
+        open,
+        onToggle,
+        summary: outputDir === '' ? t('common.none') : outputDir,
+        bodyId: 'ita-delivery-settings-body',
+        actions: outputDir === '' ? null : e(Badge, {tone: 'ok'}, '已授权目录'),
+      };
+    }
+
     function Empty({children}) {
       return e('div', {className: 'ita-empty'}, children ?? t('common.none'));
     }
@@ -5914,6 +5926,7 @@ window.__ModuleLoader__.load({
       const [dbForm, setDbForm] = useState(() => blankDatabaseForm('mysql'));
       const [editingSourceId, setEditingSourceId] = useState(null);
       const [connectionsOpen, setConnectionsOpen] = useState(false);
+      const [deliveryOpen, setDeliveryOpen] = useState(false);
       const dbCardRef = useRef(null);
       const [dbSections, setDbSections] = useState(() => ({...DB_DEFAULT_OPEN_SECTIONS}));
       const [dbFieldErrors, setDbFieldErrors] = useState({});
@@ -5994,6 +6007,7 @@ window.__ModuleLoader__.load({
         setEditingSourceId(null);
         setSettingsOpen(false);
         setConnectionsOpen(false);
+        setDeliveryOpen(false);
         setDetail(null);
         setError(null);
         setNotice(null);
@@ -6743,7 +6757,7 @@ window.__ModuleLoader__.load({
                           ) : null,
                     ))),
               ),
-              e(Card, {title: '交付设置', actions: outputDir === '' ? null : e(Badge, {tone: 'ok'}, '已授权目录')},
+              e(Card, deliverySettingsCardProps(deliveryOpen, outputDir, () => setDeliveryOpen((value) => !value)),
                 e('div', {className: 'ita-dir'},
                   e('div', {className: 'ita-dir-icon', 'aria-hidden': true},
                     e('svg', {viewBox: '0 0 24 24', width: 20, height: 20, fill: 'none', stroke: 'currentColor', strokeWidth: 1.7, strokeLinecap: 'round', strokeLinejoin: 'round'},
@@ -7146,6 +7160,7 @@ window.__ModuleLoader__.load({
       __test: Object.freeze({
         blankDatabaseForm,
         Card,
+        deliverySettingsCardProps,
         newConnectionDriverMode,
         connectionFieldPlan,
         buildConnectionPayload,

@@ -4,9 +4,9 @@
 
 本文介绍如何使用 AI 数据库助手（DSH 插件）创建项目、连接数据库、通过自然语言查询数据、查看结果以及导出文件。
 
-**适用版本：** `1.2.0`  
-**支持平台：** Windows、macOS  
-**支持数据库：** MySQL、PostgreSQL、SQL Server、Oracle、SQLite  
+**适用版本：** `1.2.1`
+**支持平台：** Windows、macOS\
+**支持数据库：** MySQL、PostgreSQL、SQL Server、Oracle、SQLite\
 **Node.js：** `>= 22`；内置 SQLite 读取器要求 `>= 24`
 
 使用前请确保已在 DeepSeek Harness（DSH）中安装并启用插件。首次安装或升级请参阅 [安装指南](INSTALL.zh-CN.md)。
@@ -54,7 +54,7 @@
 |---|---|---|---|
 | MySQL | `mysql2` 3.24.6 | `mysql` 客户端 | 3306 |
 | PostgreSQL | `pg` 8.23.1 | `psql` 客户端 | 5432 |
-| SQL Server | `tedious` 20.3.9 原生 TDS 驱动 | `sqlcmd` 客户端 | 1433 |
+| SQL Server | `tedious` 20.4.4 原生 TDS 驱动 | `sqlcmd` 客户端 | 1433 |
 | Oracle | `oracledb` 26.0.0 Thin 驱动 | `sqlplus` 客户端（Oracle 11.2 必须使用） | 1521（TCPS 通常 2484） |
 | SQLite | `node:sqlite` 读取器（Node.js 24+） | `sqlite3` 客户端 | —（本地文件） |
 
@@ -116,6 +116,8 @@ SSH 密码、SSH 私钥口令和 TLS 私钥口令同样保存在 DSH 凭据库�
 ### 第三步：设置文件保存目录
 
 进入项目的 **「交付设置」**，选择并保存一个文件目录。
+
+**「交付设置」默认收起。** 点击标题左侧的展开/收起箭头即可切换；已授权目录状态仍会显示在标题栏中。
 
 该目录用于存储插件生成的查询结果导出文件。
 

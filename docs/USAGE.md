@@ -4,9 +4,9 @@
 
 This guide explains how to use AI Database Assistant (DSH Plugin) to create projects, connect to databases, query data using natural language, review results, and export files.
 
-**Applicable version:** `1.2.0`  
-**Supported platforms:** Windows and macOS  
-**Supported databases:** MySQL, PostgreSQL, SQL Server, Oracle, and SQLite  
+**Applicable version:** `1.2.1`
+**Supported platforms:** Windows and macOS\
+**Supported databases:** MySQL, PostgreSQL, SQL Server, Oracle, and SQLite\
 **Node.js:** `>= 22`; the built-in SQLite reader requires `>= 24`
 
 Before proceeding, make sure the plugin is installed and enabled in DeepSeek Harness (DSH). For initial installation or upgrades, see the [Installation Guide](INSTALL.md).
@@ -54,7 +54,7 @@ The form is organised into collapsible sections — **Basic connection**, **Driv
 |---|---|---|---|
 | MySQL | `mysql2` 3.24.6 | `mysql` client | 3306 |
 | PostgreSQL | `pg` 8.23.1 | `psql` client | 5432 |
-| SQL Server | `tedious` 20.3.9 native TDS driver | `sqlcmd` client | 1433 |
+| SQL Server | `tedious` 20.4.4 native TDS driver | `sqlcmd` client | 1433 |
 | Oracle | `oracledb` 26.0.0 Thin driver | `sqlplus` client (required for Oracle 11.2) | 1521 (TCPS conventionally 2484) |
 | SQLite | `node:sqlite` reader (Node.js 24+) | `sqlite3` client | — (local file) |
 
@@ -118,6 +118,8 @@ Deleting a connection removes only the saved configuration in DSH; the database 
 ### Step 3: Configure an Export Directory
 
 Open the project's **Delivery Settings** and select a directory for saving exported files.
+
+**Delivery Settings** is collapsed by default. Use the disclosure arrow on the left of its title to expand or collapse it; the authorized-directory state remains visible in the header.
 
 This directory is used to store files generated from query results.
 

@@ -29,7 +29,7 @@
 
 ## 运行要求
 
-- **版本：** 1.2.0
+- **版本：** 1.2.1
 - **平台：** Windows、macOS
 - **环境：** DeepSeek Harness（DSH），Node.js >= 22（内置 SQLite 读取器需 Node.js 24+）
 

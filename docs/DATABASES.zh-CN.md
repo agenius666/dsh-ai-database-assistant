@@ -4,9 +4,9 @@
 
 本文介绍 AI 数据库助手（DSH 插件）支持的数据库类型、连接方式、驱动与客户端依赖、访问权限及已知限制。
 
-**适用版本：** `1.2.0`  
-**支持平台：** Windows、macOS  
-**运行环境：** DeepSeek Harness（DSH）  
+**适用版本：** `1.2.1`
+**支持平台：** Windows、macOS\
+**运行环境：** DeepSeek Harness（DSH）\
 **Node.js：** `>= 22`；内置 SQLite 读取器要求 Node.js `>= 24`
 
 本版本正式支持五类数据库：**MySQL、PostgreSQL、SQL Server、Oracle 和 SQLite**。其他数据库暂不属于支持范围，Linux 也不在正式支持平台范围内。
@@ -21,7 +21,7 @@
 |---|---|---|---|---|
 | MySQL | 内置 `mysql2` 3.24.6 驱动 | `mysql` 客户端 | 3306 | 会话只读 |
 | PostgreSQL | 内置 `pg` 8.23.1 驱动 | `psql` 客户端 | 5432 | 只读事务 |
-| SQL Server | 内置 `tedious` 20.3.9 原生 TDS 驱动 | `sqlcmd` 客户端 | 1433 | SQL 只读检查 |
+| SQL Server | 内置 `tedious` 20.4.4 原生 TDS 驱动 | `sqlcmd` 客户端 | 1433 | SQL 只读检查 |
 | Oracle | 内置 `oracledb` 26.0.0 Thin 驱动 | `sqlplus` 客户端（Oracle 11.2 必须使用） | 1521（TCPS 通常 2484） | SQL 及客户端命令检查 |
 | SQLite | 内置 `node:sqlite` 读取器 | `sqlite3` 客户端 | —（本地文件） | 只读打开及语句检查 |
 
@@ -72,7 +72,7 @@ AI 数据库助手以只读查询为目标，不提供数据库写入、DDL 或�
 |---|---|---|---|
 | MySQL | `mysql2` 3.24.6 | `mysql` / `mysql.exe` | 仅兼容模式需要 |
 | PostgreSQL | `pg` 8.23.1 | `psql` / `psql.exe` | 仅兼容模式需要 |
-| SQL Server | `tedious` 20.3.9 | `sqlcmd` / `sqlcmd.exe` | 仅兼容模式需要 |
+| SQL Server | `tedious` 20.4.4 | `sqlcmd` / `sqlcmd.exe` | 仅兼容模式需要 |
 | Oracle | `oracledb` 26.0.0（Thin） | `sqlplus` / `sqlplus.exe` | 仅兼容模式需要；Oracle 11.2 必须使用 |
 | SQLite | `node:sqlite`（Node.js 24+） | `sqlite3` / `sqlite3.exe` | 仅兼容模式需要；Node.js 22 上必须使用 |
 
@@ -180,7 +180,7 @@ brew install mysql-client@8.4
 
 ### SQL Server
 
-SQL Server 通过插件内置的 `tedious` 20.3.9 驱动建立原生 TDS 连接，它是插件提供的内置驱动之一。
+SQL Server 通过插件内置的 `tedious` 20.4.4 驱动建立原生 TDS 连接，它是插件提供的内置驱动之一。
 
 **无需安装 SQL Server 命令行工具 `sqlcmd`。** 仅在命令行兼容模式下才会使用 `sqlcmd`。
 
